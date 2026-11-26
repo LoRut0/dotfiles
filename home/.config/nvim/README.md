@@ -81,6 +81,17 @@ Neovim's current working directory (`:pwd`) or shows the existing session.
 `\ab` adds the current file, and visual `\as` adds the selected line range.
 Both use `:CodexHere`.
 
+With Codex Vim mode enabled, press `Esc` once, then `Ctrl+w` followed by
+`h`, `j`, `k`, or `l` to focus the neighboring Neovim window. Use `Ctrl+w p`
+to return to the previous window. The chat stays visible. In Insert mode,
+`Ctrl+w` keeps its Codex word-deletion behavior.
+
+In Codex Normal mode, `:` opens the Neovim command line. Use `:q` to close
+the chat split and `\ax` to reopen it. In Insert mode, `:` types a colon.
+
+This prototype recognizes the live `Vim: Normal` footer. If Codex hides it
+or a layout change makes it unrecognizable, Codex receives the keys.
+
 In VS Code, the same shortcuts use the Codex extension (`openai.chatgpt`).
 `\ax` opens its sidebar, `\ab` adds the current file to the chat, and visual
 `\as` adds the selected line range. Select code with `v` or `V` and type

@@ -29,17 +29,37 @@ return {
     win = {
       wo = { wrap = true },
       keys = {
+        term_normal = false,
         toggle_codex = { "<leader>ax", "hide", mode = "t", desc = "Toggle Codex" },
       },
+      on_buf = function(term)
+        if vim.bo[term.buf].buftype == "terminal" then
+          -- Snacks opens the split before resizing it. Keep the live terminal
+          -- out of that intermediate width so Neovim preserves its painted cells.
+          local chat = term.buf
+          term.buf = vim.api.nvim_create_buf(false, true)
+          vim.bo[term.buf].bufhidden = "wipe"
+          vim.b[term.buf].codex_chat_buf = chat
+        end
+      end,
       on_win = function(term)
         terminal = term
-        -- Neovim resets 'wrap' when the terminal job starts, after Snacks sets the window options.
-        vim.api.nvim_create_autocmd("TermOpen", {
-          group = term.augroup,
-          buffer = term.buf,
-          once = true,
-          command = "setlocal wrap",
-        })
+        local chat = vim.b[term.buf].codex_chat_buf
+        if chat then
+          term.buf = chat
+          vim.api.nvim_win_set_buf(term.win, chat)
+        else
+          -- Neovim resets 'wrap' when the terminal job starts, after Snacks sets the window options.
+          vim.api.nvim_create_autocmd("TermOpen", {
+            group = term.augroup,
+            buffer = term.buf,
+            once = true,
+            callback = function()
+              vim.wo.wrap = true
+              require("config.codex-window").attach(term.buf)
+            end,
+          })
+        end
         vim.api.nvim_create_autocmd("WinLeave", {
           group = term.augroup,
           buffer = term.buf,
