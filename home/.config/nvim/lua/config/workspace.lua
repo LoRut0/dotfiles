@@ -213,6 +213,11 @@ local function reload_folders()
   end
 end
 
+function M.folders()
+  reload_folders()
+  return active and active.folders
+end
+
 function M.roots()
   if not active then
     return { file.path(vim.fn.getcwd(0)) }

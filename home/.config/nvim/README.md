@@ -123,18 +123,34 @@ Press `\ug` to open the **Git / Arc** UI group. `\ugs` toggles Git gutter
 signs and `\ugo` toggles the inline diff overlay in an Arc buffer.
 Indent guides are available under `\u|`.
 
-`\gs` opens working changes; `\gB` shows committed changes on the current
-branch. In Git, Diffview provides a changed-files panel and side-by-side diffs;
-the working file on the right is editable and can be saved normally.
-The branch view compares with the default Git base branch; `:DiffviewClose`
-closes it. Arcadia compares the branch with its trunk merge base.
-In Arcadia, a Snacks picker lists files from `arc status` or `arc diff -B` for
-the current directory. Move with `j`/`k` to preview a diff. In the working view,
-`Enter` opens an editable side-by-side diff against the Arc index for unstaged
-files (`HEAD` for staged-only files); edit and save the file on the right.
-Untracked files use an empty left side. Press `o` to open a file normally,
-`r` to refresh the list, and `:tabclose` to leave the diff. The Arcadia working
-view includes staged, unstaged, and untracked files.
+`\gs` shows changes in the workspace or current checkout as a folder tree by
+default. Press `t` to switch between the tree and a flat list. Neovim remembers
+the view for the session. In the tree, `Enter` expands or collapses a folder.
+Press `/` to search by path, including files inside collapsed folders.
+Use `\ugb` to toggle comparison with the merge base against `trunk` in
+Arcadia or the default branch in Git. Use `\ugr` to choose a revision.
+
+Press `c` to mark a file as reviewed or clear its mark. On a folder, `c`
+marks all changed files inside it, including files hidden by a filter or fold.
+Press it on a fully reviewed folder to clear those marks. A check mark (✓)
+shows a completed file or folder, and ◐ shows a partially reviewed folder.
+The title counts reviewed files out of all changed files in the comparison.
+Marks last for the Neovim session and are tracked separately for each checkout
+and comparison base. Refreshing or reopening the picker clears a file’s mark
+if its status, size, or modification time changed.
+
+Move with `j`/`k` to preview changes. On a file, `Enter` or `o` opens it for
+editing and `d` opens its side-by-side diff. Press `\gs` in the diff to return
+to the same file in the picker. Press `r` to refresh the changes.
+
+The Arc working view includes staged, unstaged, and untracked files. For
+unstaged changes the left pane shows the index. Staged-only changes use
+`HEAD`, and untracked files have an empty left pane. The working file on
+the right can be edited and saved.
+
+`\gB` shows committed branch changes. In Arcadia it opens the same picker
+against the trunk merge base. In Git it opens Diffview against the default
+base branch. Use `:DiffviewClose` to close Diffview.
 
 ## Surround shortcuts
 
