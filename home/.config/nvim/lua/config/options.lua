@@ -24,5 +24,11 @@ vim.opt.tabstop = 4
 vim.opt.shiftwidth = 4
 vim.opt.expandtab = true
 
+vim.opt.number = true
+vim.opt.relativenumber = false
+
 -- enabling wrap by default
 vim.opt.wrap = true
+
+-- Scroll one line per vertical mouse wheel or trackpad event.
+vim.opt.mousescroll = "ver:1,hor:6"

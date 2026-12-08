@@ -109,7 +109,9 @@ return {
 
     local function branch()
       update(false)
-      return require("lualine.utils.utils").stl_escape(name)
+      return require("lualine.utils.utils").stl_escape(
+        name .. (vim.b.review_diff_base and (" Δ " .. vim.b.review_diff_base) or "")
+      )
     end
 
     opts.sections.lualine_b[1] = { branch, icon = "" }

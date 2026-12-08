@@ -5,8 +5,35 @@ function M.get(root)
 	return bases[root]
 end
 
+function M.apply_git(buf, base)
+	vim.b[buf].review_diff_base = base and base.label
+	vim.api.nvim_buf_call(buf, function()
+		require("gitsigns").change_base(base and base.hash)
+	end)
+end
+
 local function set(vcs, root, base)
 	bases[root] = base
+	if vcs == "arc" then
+		vim.api.nvim_exec_autocmds("User", { pattern = "ArcDiffBaseChanged", data = { root = root } })
+	else
+		for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+			if vim.api.nvim_buf_is_loaded(buf) and vim.b[buf].gitsigns_status_dict then
+				if vim.fs.root(vim.api.nvim_buf_get_name(buf), ".git") == root then
+					M.apply_git(buf, base)
+				end
+			end
+		end
+	end
+	local git = require("snacks.explorer.git")
+	if git.state[root] then
+		git.state[root].tick = git.state[root].tick + 1
+		git.refresh(root)
+	end
+	for _, picker in ipairs(Snacks.picker.get({ source = "explorer" })) do
+		picker.list:set_target()
+		picker:find()
+	end
 	for _, picker in ipairs(Snacks.picker.get()) do
 		if picker.opts.changes_scopes then
 			picker:action("refresh_changes")

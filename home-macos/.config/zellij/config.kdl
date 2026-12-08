@@ -8,10 +8,11 @@ keybinds {
     }
 }
 
-theme "alacritty"
+theme "gruvbox-dark"
 default_shell "/Users/lorut0/.config/zellij/login-zsh"
 
 terminal {
-    font "JetBrainsMono Nerd Font"
-    font_size 12
+    font "JetBrainsMonoNL Nerd Font Mono"
+    font_size 14
 }
+show_startup_tips false

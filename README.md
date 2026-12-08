@@ -1,5 +1,16 @@
 # configs
 
+## Color scheme
+
+To match this setup in another app, look for **Gruvbox Dark** and choose
+**Medium** if the theme offers contrast variants.
+
+| Application | Theme to select |
+| --- | --- |
+| Neovim | `gruvbox` with `background=dark` (`ellisonleao/gruvbox.nvim`) |
+| Zellij | `gruvbox-dark` |
+| VS Code | **Gruvbox Dark Medium** from the `jdinhlife.gruvbox` extension |
+
 ## Dotter profiles
 
 The repository defines independent application packages in
@@ -166,6 +177,16 @@ is installed: `Ctrl+R` searches command history, `Ctrl+T` inserts selected paths
 It loads after vi-mode initializes to preserve these key bindings. Open a new
 shell after updating the configuration.
 
+## Space Rabbit on macOS
+
+Install Space Rabbit with `brew install --cask space-rabbit` and deploy the
+`mac` profile. The profile sets the transition speed to **Instant** for Space
+shortcuts, horizontal trackpad swipes, and Mission Control entry and exit.
+It also starts Space Rabbit at graphical login. On first launch, grant
+**Space Rabbit** access in **System Settings → Privacy & Security → Accessibility**,
+then reopen the app. If Space Rabbit was running during deployment, quit and
+reopen it to load the settings.
+
 ## Zellij and Alacritty on macOS
 
 The `mac` profile already deploys `~/.config/alacritty/alacritty.toml`. Install
@@ -178,7 +199,8 @@ The Karabiner Fn layer opens a new Zellij session in a standalone foreground
 window with `Fn+Q`. Install `~/Applications/Zellij.app` with
 `zellij setup --install-desktop-entry`. Standalone windows use the same Zellij
 sessions and run without Zellij's menu bar icon and desktop notifications.
-`Fn+Shift+Q` opens an Alacritty window running Zsh directly. The modifier rotation
+`Fn+Shift+Q` opens a standalone window attached to the oldest running Zellij
+session. If none are running, use `Fn+Q` to start one. The modifier rotation
 maps physical Left Option to Fn and physical Fn to Ctrl.
 
 The `mac` profile also builds a small local URL handler in `~/Applications`
@@ -203,6 +225,16 @@ In Obsidian, choose **Open folder as vault** and select `~/Notes`. Turn on
 this setting in the vault's `.obsidian` directory.
 
 ## Neovim
+
+In a Git or Arc checkout, `\ugb` toggles the editor’s line diff against the
+common ancestor of HEAD and the default branch (Arcadia `trunk` or the Git
+default branch). This includes branch commits and current buffer edits.
+Use `\ugr` to pick a branch commit by subject or hash, or enter a revision manually. The statusline shows
+the active comparison next to the branch. Press `\ugb` from either review
+mode to restore the usual working diff. The choice applies to this checkout
+in the current Neovim session. Explorer marks changed files and their folders
+against the selected base, and `\gs` lists the on-disk changes, including
+deletions. Press Enter or `d` to open the selected diff, or `o` to edit the working file.
 
 The separate `nvim` profile links `home/.config/nvim` to `~/.config/nvim`,
 including the LazyVim configuration, plugins, keybindings, and Arcadia search.
@@ -231,7 +263,7 @@ Subsequent deployments manage their links independently.
 ## Arc mounts at startup
 
 The `mac` profile includes a LaunchAgent that restores `~/arcadia` and
-`~/arcadia-wt/{first,second,third,fourth,review}` at login. The
+`~/arcadia-wt/{first,second,third,fourth,review,trunk}` at login. The
 `linux-vm` profile includes a user systemd service template for the five
 worktrees, without the primary `~/arcadia` mount. The shared helper reads
 `arc mount --list --json` and skips mounted paths. On first use, it attempts
@@ -242,6 +274,12 @@ slots with `arc mount`, without running `ya` from the Arc filesystem. It
 retries failures for up to ten minutes and refuses to overwrite a non-empty
 or symbolic mount path. The primary macOS `~/arcadia` must already be
 registered.
+
+On macOS, `~/arcadia-wt/trunk` uses the real `trunk` branch and shares an
+existing Arc object store. The `com.lorut0.arc-trunk-update` LaunchAgent checks
+it hourly and applies only fast-forward updates. It skips unmounted or dirty
+checkouts and checkouts on another branch. To check for updates immediately,
+run `~/.local/bin/arc-autostart mac --update-trunk`.
 
 Each machine needs `arc`, Python 3.7+, valid Arc credentials, and network
 access for the first mount. Creating a missing slot and restoring slots on
@@ -286,7 +324,7 @@ arc-compdb . --ya-arg=-DNAME=value --dry-run
 It runs `ya make` to generate sources and headers, then `ya dump compile-commands`
 to write `compile_commands.json` into the selected directory. This also works
 for Neovim. `--dry-run` only prints commands. `--jobs N` overrides the default
-of half the CPUs, with a minimum of one and a maximum of six workers. Repeat
+of three quarters of the logical CPUs, rounded down to a minimum of one worker. Repeat
 `--ya-arg=FLAG` to pass additional arguments to both `ya` commands.
 
 Generated headers and sources stay under

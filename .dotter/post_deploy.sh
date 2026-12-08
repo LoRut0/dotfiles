@@ -2,28 +2,39 @@
 set -euo pipefail
 
 case "${DOTFILES_PROFILE:-}" in
+    ai)
+        if command -v codex >/dev/null 2>&1; then
+            python3 "$DOTFILES_DIR/scripts/codex-keymap.py"
+        fi
+        ;;
     mac)
         bash "$DOTFILES_DIR/scripts/macos/finder-grid.sh"
+        bash "$DOTFILES_DIR/scripts/macos/space-rabbit.sh"
         yazi_ya=/opt/homebrew/bin/ya
         if [[ -L "$yazi_ya" && "$(readlink "$yazi_ya")" == ../Cellar/yazi/*/bin/ya ]]; then
             rm "$yazi_ya"
             echo "Removed Homebrew Yazi's ya command: $yazi_ya"
         fi
-        agent="$HOME/Library/LaunchAgents/com.lorut0.arc-autostart.plist"
         domain="gui/$(id -u)"
         if ! launchctl print "$domain" >/dev/null 2>&1; then
-            echo "LaunchAgent will load at the next graphical login: $agent" >&2
+            echo 'Arc LaunchAgents will load at the next graphical login.' >&2
             exit 0
+        fi
+        if [[ -d '/Applications/Space Rabbit.app' || -d "$HOME/Applications/Space Rabbit.app" ]]; then
+            if ! launchctl print "$domain/com.lorut0.space-rabbit" >/dev/null 2>&1; then
+                launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/com.lorut0.space-rabbit.plist"
+            fi
         fi
         if [[ -d "$HOME/Applications/Alacritty.app" || -d /Applications/Alacritty.app ]]; then
             bash "$HOME/.local/share/ssh-alacritty-url-handler/install.sh"
         else
             echo 'Install Alacritty and redeploy the mac profile to register ssh:// links.' >&2
         fi
-        target="$domain/com.lorut0.arc-autostart"
-        if ! launchctl print "$target" >/dev/null 2>&1; then
-            launchctl bootstrap "$domain" "$agent"
-        fi
+        for label in com.lorut0.arc-autostart com.lorut0.arc-trunk-update; do
+            if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+                launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
+            fi
+        done
         ;;
     linux-vm)
         zsh_path="$(command -v zsh)"

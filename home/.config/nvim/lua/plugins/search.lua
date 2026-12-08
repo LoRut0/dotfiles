@@ -3,6 +3,11 @@ return {
     "folke/snacks.nvim",
     opts = {
       picker = {
+        config = function(opts)
+          if vim.wo.diff then
+            require("config.diff_navigation").configure_picker(opts)
+          end
+        end,
         sources = {
           grep = { config = require("config.arcadia").configure },
           grep_word = { config = require("config.arcadia").configure },

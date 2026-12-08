@@ -39,7 +39,7 @@ local function footer_mode(buf)
   end
 end
 
-function M.attach(buf)
+function M.attach(buf, passthrough)
   -- Shadow the global terminal-mode exit mapping so the composer receives Esc.
   vim.keymap.set("t", "<Esc>", "<Esc>", { buffer = buf, nowait = true, desc = "Send Escape to Codex" })
   local tick, last_key, input_time
@@ -60,6 +60,9 @@ function M.attach(buf)
   })
 
   local function in_codex_normal_mode()
+    if passthrough() then
+      return false
+    end
     local mode = footer_mode(buf)
     -- Terminal rendering is asynchronous. When the last input has not been
     -- painted, let Codex redraw before treating an old Normal footer as current.
@@ -70,8 +73,20 @@ function M.attach(buf)
       end, 2)
       mode = painted and footer_mode(buf) or nil
     end
-    return mode == "Normal"
+    return not passthrough() and mode == "Normal"
   end
+
+  -- Only the native Vim Normal footer enables the multi-key Neovim shortcuts.
+  -- All other screens receive the leader immediately, including a lone backslash.
+  local leader = vim.g.mapleader or "\\"
+  vim.keymap.set("t", "<leader>", function()
+    if in_codex_normal_mode() then
+      api.nvim_feedkeys(vim.keycode("<Plug>(CodexNormalLeader)"), "im", false)
+    else
+      api.nvim_feedkeys(leader, "in", false)
+    end
+  end, { buffer = buf, nowait = true, desc = "Codex mode-aware leader" })
+  vim.keymap.set("t", "<Plug>(CodexNormalLeader)", "<Nop>", { buffer = buf })
 
   vim.keymap.set("t", ":", function()
     if not in_codex_normal_mode() then
@@ -102,7 +117,7 @@ function M.attach(buf)
     end
 
     local key = vim.fn.getcharstr()
-    if key:match("^[hjklp]$") then
+    if not passthrough() and key:match("^[hjklp]$") then
       vim.cmd.wincmd(key)
     else
       api.nvim_feedkeys(ctrl_w .. key, "in", false)

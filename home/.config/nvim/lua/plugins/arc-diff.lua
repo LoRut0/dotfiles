@@ -1,5 +1,18 @@
 local pending = {}
+local refreshers = {}
 local group = vim.api.nvim_create_augroup("ArcDiff", { clear = true })
+
+vim.api.nvim_create_autocmd("User", {
+  group = group,
+  pattern = "ArcDiffBaseChanged",
+  callback = function(ev)
+    for _, entry in pairs(refreshers) do
+      if entry.root == ev.data.root then
+        entry.refresh()
+      end
+    end
+  end,
+})
 
 local function attach(buf)
   local path = vim.api.nvim_buf_get_name(buf)
@@ -28,16 +41,32 @@ local function attach(buf)
       )
     end
 
-    run({ "arc", "show", "HEAD:" .. relative }, function(blob)
+    local base = require("config.diff_base").get(root)
+    vim.b[buf].review_diff_base = base and base.label
+    run({ "arc", "show", (base and base.hash or "HEAD") .. ":" .. relative }, function(blob)
       if blob.code == 0 then
         MiniDiff.set_ref_text(buf, blob.stdout)
         return
       end
-      -- Only a confirmed new file has an empty base. An ignored file or a
-      -- failed Arc command should not paint the entire buffer as added.
-      run({ "arc", "status", "--short", "--", "./" .. relative }, function(status)
-        local added = status.code == 0 and status.stdout:match("^[?ACR]")
-        MiniDiff.set_ref_text(buf, added and "" or nil)
+      local function check_status()
+        run({ "arc", "status", "--short", "--", "./" .. relative }, function(status)
+          local added = status.code == 0 and status.stdout:match("^[?ACR]")
+          MiniDiff.set_ref_text(buf, added and "" or nil)
+        end)
+      end
+      if not base then
+        return check_status()
+      end
+      if not (blob.stderr or ""):find("no path '", 1, true) then
+        return MiniDiff.set_ref_text(buf, nil)
+      end
+      -- A file added by a branch commit can already be clean in the index.
+      run({ "arc", "ls-files", "--cached", "--", "./" .. relative }, function(tracked)
+        if tracked.code == 0 and tracked.stdout ~= "" then
+          MiniDiff.set_ref_text(buf, "")
+        else
+          check_status()
+        end
       end)
     end)
   end
@@ -47,6 +76,7 @@ local function attach(buf)
     buffer = buf,
     callback = refresh,
   })
+  refreshers[buf] = { root = root, refresh = refresh }
   for key, direction in pairs({ ["]h"] = "next", ["[h"] = "prev" }) do
     vim.keymap.set("n", key, function()
       if vim.wo.diff then
@@ -56,6 +86,9 @@ local function attach(buf)
       end
     end, { buffer = buf, desc = direction == "next" and "Next Hunk" or "Prev Hunk" })
   end
+  vim.keymap.set("n", "<leader>gb", function()
+    require("config.arc_blame").open(buf, root, relative)
+  end, { buffer = buf, desc = "Arc Blame Line" })
   vim.keymap.set("n", "<leader>ugo", function()
     MiniDiff.toggle_overlay(buf)
   end, { buffer = buf, desc = "Toggle Arc Diff Overlay" })
@@ -63,9 +96,10 @@ local function attach(buf)
 end
 
 local function detach(buf)
-  pending[buf] = nil
+  refreshers[buf], pending[buf] = nil, nil
+  vim.b[buf].review_diff_base = nil
   vim.api.nvim_clear_autocmds({ group = group, buffer = buf })
-  for _, key in ipairs({ "[h", "]h", "<leader>ugo" }) do
+  for _, key in ipairs({ "[h", "]h", "<leader>ugo", "<leader>gb" }) do
     vim.keymap.del("n", key, { buffer = buf })
   end
 end
@@ -77,7 +111,7 @@ return {
     return not vim.g.vscode
   end,
   opts = {
-    source = { name = "Arc HEAD", attach = attach, detach = detach },
+    source = { name = "Arc", attach = attach, detach = detach },
     view = { style = "sign", signs = { add = "▎", change = "▎", delete = "" } },
     -- Gitsigns owns the Git mappings. Arc mappings are buffer-local above.
     mappings = {

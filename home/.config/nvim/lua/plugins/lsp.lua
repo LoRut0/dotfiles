@@ -2,6 +2,18 @@ return {
   "neovim/nvim-lspconfig",
   opts = {
     servers = {
+      ["*"] = {
+        keys = {
+          {
+            "gd",
+            function()
+              require("config.diff_navigation").definition()
+            end,
+            desc = "Goto Definition",
+            has = "definition",
+          },
+        },
+      },
       basedpyright = {
         settings = {
           basedpyright = {

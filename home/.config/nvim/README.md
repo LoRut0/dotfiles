@@ -6,6 +6,11 @@ Refer to the [documentation](https://lazyvim.github.io/installation) to get star
 Markdown and MDX buffers show their source markup, including code fences and
 inline delimiters. Markdown rendering and syntax concealment are disabled.
 
+## Shortcut cheat sheet
+
+Press `\h` in Normal mode to open the [shortcut tables](CHEATSHEET.md). Use `/` to search and `q` or
+`Esc` to close it. Use `\sk` to search active key mappings by description.
+
 ## Search
 
 The leader key is `\`.
@@ -49,12 +54,21 @@ changes and untracked files. Collapsed folders show a marker when they contain
 changes. Use `]g` and `[g` to jump between changed files, or `u` to refresh
 after running Arc commands in another terminal.
 
+Press `\=` in the tree to show only changed files and their parent folders.
+It includes staged, unstaged, deleted, and untracked files. If you selected
+trunk or a commit with `\ugb` or `\ugr`, the tree uses that comparison for
+the corresponding checkout. Press `\=` again to restore the full tree.
+Reopening the explorer uses your last choice for the rest of the Neovim session.
+Press `=` on a file in either view to open its side-by-side diff.
+
 - `:WorkspaceAdd /path/to/folder` adds a folder. The first addition starts a
-  temporary workspace for the Neovim session. Omit the path for a prompt with
-  directory completion.
+  temporary workspace with the current window's working directory first and
+  the added folder second. Adding the same directory twice keeps one entry.
+  Omit the path for a prompt with directory completion.
 - `:WorkspaceSave ~/workspaces/example.code-workspace` saves a temporary workspace.
 - `:WorkspaceOpen ~/workspaces/example.code-workspace` opens a saved VS Code
-  workspace. Neovim reads its local folder entries and their display names.
+  workspace, replacing the current folder list with the local folders from
+  that file and their display names.
 - `:WorkspaceRemove` lets you select a folder to remove from the workspace.
   For a saved workspace, adding and removing entries updates its `folders`
   array on disk.
@@ -78,19 +92,60 @@ In terminal Neovim, install the Codex CLI on the machine running Neovim.
 prompt. Hiding the split keeps the session running. If the chat is visible in
 another tab, `\ax` focuses it there. `:Codex` opens the chat in
 Neovim's current working directory (`:pwd`) or shows the existing session.
-`\ab` adds the current file, and visual `\as` adds the selected line range.
+`\ab` adds the current file. Visual `\as` adds its absolute path and the selected line range.
 Both use `:CodexHere`.
 
-With Codex Vim mode enabled, press `Esc` once, then `Ctrl+w` followed by
-`h`, `j`, `k`, or `l` to focus the neighboring Neovim window. Use `Ctrl+w p`
-to return to the previous window. The chat stays visible. In Insert mode,
-`Ctrl+w` keeps its Codex word-deletion behavior.
+Click an underlined file path in a Codex reply to open it in your last editor
+pane. Locations such as `src/cart.cpp:42:8` jump to the indicated line and
+column. Directory links reveal the folder in Explorer and add it as a
+workspace root when necessary. Drag to select text. Use `\al` from either
+pane to search links in chat scrollback, or press `gf` on a link in Neovim
+terminal-normal mode (`Ctrl+\` then `Ctrl+n`).
 
-In Codex Normal mode, `:` opens the Neovim command line. Use `:q` to close
-the chat split and `\ax` to reopen it. In Insert mode, `:` types a colon.
+The chat opens with an editable Neovim prompt replacing the native Codex input.
+Type `\ai` from the editor, Explorer, or Codex to focus the draft in Insert mode.
+It opens a hidden panel and brings the cursor back into view after scrolling.
+If Codex is asking a question, `\ai` focuses the question. Answer it to resume typing in the draft.
+In the Neovim draft and the native Codex input, backslash starts shortcuts in Normal mode.
+In Insert mode, sequences such as `\ai` are entered literally. Press Esc to use a shortcut.
+The live Codex footer (model, directory, warnings, and shortcuts) sits below it.
+The prompt starts with three rows and grows as text wraps. Scroll over the chat,
+prompt, or footer to browse them together; the prompt and footer scroll offscreen
+when you move up through the conversation.
+Page Up and Page Down also browse from the draft. Typing returns to your editing
+position. Use normal Neovim editing commands here. Enter in Insert or Normal mode
+sends the draft through the Codex prompt.
+After sending, the same draft stays focused in Insert mode, ready for the next prompt.
+Shift+Enter inserts a newline in Insert mode or moves down in Normal mode.
+Window navigation skips the Codex transcript. Press `\ac` in Normal mode to
+switch to the native Codex input. Press `\ac` again in Codex to resume
+editing the draft. Plain clicks leave the transcript unfocused, and file links
+still open in the editor. `\ad` in the draft’s Normal mode copies the text into
+the Codex input and focuses it for editing. Press Enter there when you’re ready
+to send. The embedded CLI has Vim mode enabled: Esc enters Codex Normal mode,
+and `i` / `a` resume inserting text. In Codex Normal mode, `Ctrl+w` followed by
+`h` / `j` / `k` / `l` / `p` navigates Neovim windows, and `:` opens Neovim’s
+command line (`:q` closes the Codex pane). In Codex Insert mode these keys keep
+their native behavior. `\ac` or Ctrl+E brings native input edits back to the
+Neovim prompt; `\ad` transfers text without submitting in either Codex Vim mode.
 
-This prototype recognizes the live `Vim: Normal` footer. If Codex hides it
-or a layout change makes it unrecognizable, Codex receives the keys.
+The integration locates the native input from the terminal cursor and its painted
+background at the end of a Codex repaint. It displays the original terminal buffer
+above and below that area, preserving colours and clickable paths.
+
+Questions, approvals, and sign-in prompts use the full Codex terminal. If you
+were typing in the draft, answer there directly. If you were editing code,
+Neovim keeps your focus and notifies you once. Use `\ac` to focus the dialog
+or `\ax` to reopen a hidden panel. Keys and clicks go to Codex during the
+dialog. When the main prompt repaints, your draft, undo history, cursor, and
+Normal or Insert mode return. Focus follows only if you stayed in the panel.
+A native input you chose with `\ac` or `\ad` stays native. If a question
+interrupts a draft transfer, press Enter again when you want to send it.
+Other completed screens without a recognizable prompt also use the full terminal.
+
+Hiding the panel preserves the draft and cursor until you exit Neovim.
+If the Codex prompt and the draft both changed, select which version to use
+and press `\ad` again to transfer it.
 
 In VS Code, the same shortcuts use the Codex extension (`openai.chatgpt`).
 `\ax` opens its sidebar, `\ab` adds the current file to the chat, and visual
@@ -119,6 +174,11 @@ deleted lines relative to the current branch's `HEAD`. Signs update as you
 type and include staged changes. New, untracked files show added lines.
 Use `]h` and `[h` to jump between changes.
 
+In Arcadia, `\gb` shows the last commit that changed the line under the cursor,
+including its author, date, message, and diff for that file. Press `Esc` to
+close. Lines added or edited locally are marked as uncommitted. In Git,
+`\gb` opens the history of the current line.
+
 Press `\ug` to open the **Git / Arc** UI group. `\ugs` toggles Git gutter
 signs and `\ugo` toggles the inline diff overlay in an Arc buffer.
 Indent guides are available under `\u|`.
@@ -127,6 +187,10 @@ Indent guides are available under `\u|`.
 default. Press `t` to switch between the tree and a flat list. Neovim remembers
 the view for the session. In the tree, `Enter` expands or collapses a folder.
 Press `/` to search by path, including files inside collapsed folders.
+The upper-right corner shows added and removed lines across all files in the
+comparison. Each file has its own `+N −M` on the right in both views. Searching
+or folding folders keeps the overall counts. Working changes count the net diff
+from `HEAD`, including new files. Binary files are labelled `binary`.
 Use `\ugb` to toggle comparison with the merge base against `trunk` in
 Arcadia or the default branch in Git. Use `\ugr` to choose a revision.
 
@@ -139,9 +203,23 @@ Marks last for the Neovim session and are tracked separately for each checkout
 and comparison base. Refreshing or reopening the picker clears a file’s mark
 if its status, size, or modification time changed.
 
-Move with `j`/`k` to preview changes. On a file, `Enter` or `o` opens it for
-editing and `d` opens its side-by-side diff. Press `\gs` in the diff to return
-to the same file in the picker. Press `r` to refresh the changes.
+Move with `j`/`k` to preview changes. In the changes list and Git Diffview file panel,
+`Enter` or `d` shows the selected diff and `o` edits the working file. Inside a diff, `\gs` overlays
+the changes picker. Esc returns to the comparison. Enter or `d` selects a
+comparison, and `o` opens the working file for editing. Press `r` to refresh.
+
+In a two-pane comparison, `gd` follows a definition and `gr` opens the references
+for the symbol under the cursor. From the historical pane, `gr` queries the
+language server at the corresponding working-copy position. Selecting a reference
+opens that occurrence in both revisions. File-picker and quickfix jumps also
+switch both panes together and keep scrolling synchronized.
+If the counterpart file lacks the location, its pane opens at the same line,
+or its last line if shorter. Only a missing file leaves a pane empty.
+Use `gb` and `gB` to move back and forward with both panes. Native Git Diffview
+uses a companion diff tab so its staging panel stays available when you go back. Historical
+lookup uses revision contents and the installed Tree-sitter definition queries.
+If several definitions match, `gd` opens the LSP Definitions picker. Move through
+the results to preview the code, then press `Enter` to follow a definition in both panes.
 
 The Arc working view includes staged, unstaged, and untracked files. For
 unstaged changes the left pane shows the index. Staged-only changes use

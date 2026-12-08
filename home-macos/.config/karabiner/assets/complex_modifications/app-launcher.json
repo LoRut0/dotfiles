@@ -164,7 +164,7 @@
           },
           "to": [
             {
-              "shell_command": "/usr/bin/open -n -a '/Users/lorut0/Applications/Alacritty.app' --args -o 'window.decorations_theme_variant=\"Dark\"'"
+              "shell_command": "/usr/bin/open -n -a \"$HOME/Applications/Zellij.app\" --args terminal --standalone --index 0"
             }
           ]
         }

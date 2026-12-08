@@ -3,23 +3,60 @@ local M = {}
 local active
 local next_id = 0
 
-local function refresh_views()
-  for _, picker in ipairs(Snacks.picker.get({ source = "explorer", tab = false })) do
-    if picker.opts.workspace_id then
-      if active and picker.opts.workspace_id == active.id then
-        picker.title = active.path and vim.fs.basename(active.path) or "Workspace"
-        picker:refresh()
-      else
-        picker:close()
+local function reveal_root(picker, path)
+  picker.matcher.opts.on_done = function(matcher)
+    if picker.closed or picker:is_active() then
+      return
+    end
+    matcher.opts.on_done = nil
+    for item, index in picker:iter() do
+      if item.workspace_top and item.file == path then
+        picker.list:view(index)
+        break
       end
     end
   end
 end
 
-local function activate(path, folders)
+local function refresh_views(added)
+  for _, picker in ipairs(Snacks.picker.get({ source = "explorer", tab = false })) do
+    if picker.opts.workspace_id then
+      if active and picker.opts.workspace_id == active.id then
+        picker.title = active.path and vim.fs.basename(active.path) or "Workspace"
+        if added and picker:on_current_tab() then
+          reveal_root(picker, added)
+        end
+        picker:refresh()
+      else
+        picker:close()
+      end
+    elseif added and picker:on_current_tab() and (picker.opts.explorer_view or "cwd") == "cwd" then
+      local workspace = active
+      local focused = picker:is_focused()
+      local tab = vim.api.nvim_get_current_tabpage()
+      picker:close()
+      -- Snacks tears down the old split on the next event-loop turn.
+      vim.schedule(function()
+        if
+          active ~= workspace
+          or vim.api.nvim_get_current_tabpage() ~= tab
+          or Snacks.picker.get({ source = "explorer" })[1]
+        then
+          return
+        end
+        local opts = require("config.workspace_explorer").options(workspace)
+        opts.explorer_view = "workspace"
+        opts.focus = focused and "list" or false
+        reveal_root(Snacks.explorer(opts), added)
+      end)
+    end
+  end
+end
+
+local function activate(path, folders, added)
   next_id = next_id + 1
   active = { id = next_id, path = path, folders = folders, collapsed = {} }
-  refresh_views()
+  refresh_views(added)
 end
 
 local function find_folder(folders, path)
@@ -52,7 +89,12 @@ local function add(path)
   path = file.path(path)
   assert(vim.fn.isdirectory(path) == 1, "Not a directory: " .. path)
   if not active then
-    activate(nil, { { path = path } })
+    local cwd = file.path(vim.fn.getcwd(0))
+    local folders = { { path = cwd } }
+    if path ~= cwd then
+      folders[#folders + 1] = { path = path }
+    end
+    activate(nil, folders, path)
     return
   end
   local doc = active.path and load_folders(active.path)
@@ -64,7 +106,7 @@ local function add(path)
     folders[#folders + 1] = { path = path }
   end
   active.folders = folders
-  refresh_views()
+  refresh_views(path)
 end
 
 local function remove(path)
@@ -162,7 +204,7 @@ local function open_at_file(opts, folders, path)
   for _, folder in ipairs(folders) do
     local relative = vim.fs.relpath(folder.path, path) or vim.fs.relpath(file.path(folder.path), realpath)
     if relative and (not root or #folder.path > #root) then
-      root, target = folder.path, vim.fs.joinpath(folder.path, relative)
+      root, target = folder.path, relative == "." and folder.path or vim.fs.joinpath(folder.path, relative)
     end
   end
   if not root then
@@ -175,7 +217,7 @@ local function open_at_file(opts, folders, path)
   -- Reveal this path even through hidden or ignored parents.
   opts.include = { target }
   for parent in vim.fs.parents(target) do
-    if parent == root then
+    if target == root or parent == root then
       break
     end
     table.insert(opts.include, parent)
@@ -198,6 +240,13 @@ local function open_at_file(opts, folders, path)
       end
     end
   end
+  -- Small workspaces can finish matching before Snacks.explorer returns.
+  local matcher = picker.matcher
+  vim.schedule(function()
+    if not picker.closed and matcher.opts.on_done then
+      matcher.opts.on_done(matcher)
+    end
+  end)
   return picker
 end
 
@@ -228,16 +277,37 @@ function M.roots()
   end, active.folders)
 end
 
-function M.explore(project)
-  local view = project and "project" or (active and "workspace" or "cwd")
-  local current = Snacks.picker.get({ source = "explorer" })[1]
-  if current then
-    local previous = current.opts.explorer_view or "cwd"
-    current:close()
-    if view == previous then
+function M.reveal_directory(path)
+  path = file.path(path)
+  local roots = M.roots()
+  if not vim.iter(roots):any(function(root)
+    return path == root or vim.fs.relpath(root, path) ~= nil
+  end) then
+    add(path)
+  end
+  local tab = vim.api.nvim_get_current_tabpage()
+  vim.schedule(function()
+    if vim.api.nvim_get_current_tabpage() ~= tab then
       return
     end
-  end
+    local existing = Snacks.picker.get({ source = "explorer" })[1]
+    if existing then
+      existing:close()
+    end
+    vim.schedule(function()
+      if vim.api.nvim_get_current_tabpage() ~= tab then
+        return
+      end
+      local opts = active and require("config.workspace_explorer").options(active) or {}
+      opts.explorer_view = active and "workspace" or "cwd"
+      opts.focus = "list"
+      require("snacks.explorer.tree"):open(path)
+      open_at_file(opts, active and active.folders or { { path = roots[1] } }, path)
+    end)
+  end)
+end
+
+local function open_explorer(project, view)
   local opts = {}
   if project then
     opts.cwd = LazyVim.root()
@@ -252,6 +322,24 @@ function M.explore(project)
     return open_at_file(opts, folders, path)
   end
   return Snacks.explorer(opts)
+end
+
+function M.explore(project)
+  local view = project and "project" or (active and "workspace" or "cwd")
+  local current = Snacks.picker.get({ source = "explorer" })[1]
+  if not current then
+    return open_explorer(project, view)
+  end
+  local previous = current.opts.explorer_view or "cwd"
+  local tab = vim.api.nvim_get_current_tabpage()
+  current:close()
+  if previous ~= view then
+    vim.schedule(function()
+      if vim.api.nvim_get_current_tabpage() == tab and not Snacks.picker.get({ source = "explorer" })[1] then
+        open_explorer(project, view)
+      end
+    end)
+  end
 end
 
 return M

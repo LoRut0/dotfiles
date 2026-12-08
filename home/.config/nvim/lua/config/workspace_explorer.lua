@@ -101,8 +101,7 @@ function M.options(workspace)
           return
         end
         local root = entry.root
-        local prefix = ("%08d/"):format(i)
-        local top = entry.find and not search and tree:find(root.path) or nil
+        local top = entry.find and not search and not opts.modified and tree:find(root.path) or nil
         local was_open = top and top.open
         local function add(item)
           if top and item.file == root.path and not item.parent then
@@ -114,7 +113,7 @@ function M.options(workspace)
             return
           end
           item.workspace_root = root.path
-          item.sort = prefix .. (item.sort or "")
+          item.workspace_index = i
           if not item.parent and item.file == root.path then
             item.workspace_top = true
             item.workspace_name = root.name
@@ -126,7 +125,7 @@ function M.options(workspace)
         end
         if entry.find then
           entry.find(add)
-        elseif not search then
+        elseif not search and not opts.modified then
           add({
             file = root.path,
             text = root.path,
@@ -182,6 +181,8 @@ function M.options(workspace)
     title = workspace.path and vim.fs.basename(workspace.path) or "Workspace",
     show_empty = true,
     finder = finder,
+    -- Snacks builds each child's sort key from its parent's key.
+    sort = { fields = { "workspace_index", "sort" } },
     watch = false, -- stock Explorer only watches its own picker cwd
     on_close = function(picker)
       sync_watches(picker, {})

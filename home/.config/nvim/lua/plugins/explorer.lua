@@ -3,10 +3,11 @@ local function searching(picker)
 end
 
 local function collapsed(picker, item)
-  picker._collapsed_search_dirs = picker._collapsed_search_dirs or {}
+  local key = picker.opts.modified and "_collapsed_modified_dirs" or "_collapsed_search_dirs"
+  picker[key] = picker[key] or {}
   local root = item.workspace_root or false
-  picker._collapsed_search_dirs[root] = picker._collapsed_search_dirs[root] or {}
-  return picker._collapsed_search_dirs[root]
+  picker[key][root] = picker[key][root] or {}
+  return picker[key][root]
 end
 
 local function toggle_directory(picker, item)
@@ -88,7 +89,7 @@ local function clear_filter(picker, item)
         end
       end
     end
-    if item and item.parent then
+    if item and item.parent and not picker.opts.modified then
       require("snacks.explorer.tree"):show(item.file)
       if item.workspace_root then
         return picker.opts.actions.workspace_fold_root(picker, { file = item.workspace_root }, false, restore_cursor)
@@ -128,10 +129,12 @@ return {
           finder = require("config.arc_explorer").finder,
           hidden = false,
           ignored = {},
+          show_empty = true,
+          toggles = { modified = "Changes" },
           -- Following an opened file would clear the active explorer search.
           follow_file = false,
           transform = function(item, ctx)
-            if ctx.filter:is_empty() then
+            if ctx.filter:is_empty() and not ctx.picker.opts.modified then
               return
             end
             for dir in pairs(collapsed(ctx.picker, item)) do
@@ -144,6 +147,13 @@ return {
             end
           end,
           actions = {
+            toggle_changes = function(picker)
+              picker:action("toggle_modified")
+              Snacks.config.picker.sources.explorer.modified = picker.opts.modified
+            end,
+            explorer_diff = function(picker, item)
+              require("config.source-control").explorer_diff(picker, item)
+            end,
             open_filter = function(picker, item)
               if picker.input.filter:is_empty() then
                 picker._explorer_filter_origin = item
@@ -167,7 +177,7 @@ return {
               Snacks.picker.actions.cancel(picker)
             end,
             confirm_filtered = function(picker, item, action)
-              if not searching(picker) then
+              if not picker.opts.modified and not searching(picker) then
                 if item and item.workspace_top then
                   return picker.opts.actions.workspace_fold_root(picker, item, item.open)
                 end
@@ -183,7 +193,7 @@ return {
               end
             end,
             close_filtered = function(picker, item)
-              if not searching(picker) then
+              if not picker.opts.modified and not searching(picker) then
                 if item and item.workspace_root then
                   local dir = (item.workspace_top or (item.dir and item.open)) and item or item.parent
                   if dir and dir.workspace_top then
@@ -198,6 +208,18 @@ return {
                 toggle_directory(picker, dir)
               end
             end,
+            close_directories = function(picker)
+              if not picker.opts.modified then
+                return picker:action("explorer_close_all")
+              end
+              for item in picker:iter() do
+                if item.dir then
+                  collapsed(picker, item)[item.file] = true
+                end
+              end
+              picker.list:set_target()
+              picker:find()
+            end,
           },
           win = {
             input = {
@@ -208,6 +230,9 @@ return {
             },
             list = {
               keys = {
+                ["<leader>="] = "toggle_changes",
+                ["="] = "explorer_diff",
+                ["Z"] = "close_directories",
                 ["/"] = "open_filter",
                 ["i"] = "open_filter",
                 ["n"] = "next_filter_match",

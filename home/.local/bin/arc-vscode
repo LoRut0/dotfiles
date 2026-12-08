@@ -14,9 +14,6 @@ import sys
 import tempfile
 
 
-DEFAULT_JOBS = max(1, min(6, (os.cpu_count() or 2) // 2))
-
-
 def checkout_for(path):
     path = Path(path).expanduser().resolve()
     for parent in (path, *path.parents):
@@ -241,7 +238,9 @@ def prepare(args):
     # Resolve the Dotter symlink to find the shared generator even when only
     # the optional vscode-arc profile is deployed.
     generator = Path(__file__).resolve().with_name("arc-compdb")
-    command = [str(generator), str(target), "--jobs", str(args.jobs)]
+    command = [str(generator), str(target)]
+    if args.jobs is not None:
+        command.extend(["--jobs", str(args.jobs)])
     command += ["--ya-arg=" + flag for flag in args.ya_arg]
     if args.dry_run:
         command.append("--dry-run")
@@ -272,7 +271,7 @@ def main():
     gen = sub.add_parser("prepare", help="generate headers and a compilation database for one folder")
     gen.add_argument("folder")
     gen.add_argument("--workspace", help="also refresh this workspace's combined database")
-    gen.add_argument("--jobs", type=positive_int, default=DEFAULT_JOBS)
+    gen.add_argument("--jobs", type=positive_int)
     gen.add_argument("--ya-arg", action="append", default=[], help="extra flag for both ya commands; use --ya-arg=-DNAME=value")
     gen.add_argument("--dry-run", action="store_true")
     sync = sub.add_parser("refresh", help="combine databases after adding/removing folders or generating in a terminal")

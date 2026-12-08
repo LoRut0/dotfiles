@@ -24,7 +24,9 @@ def log(message: str) -> None:
     print(f"{datetime.now().astimezone().isoformat(timespec='seconds')} {message}", flush=True)
 
 
-def run(command: list[str], *, timeout: float = COMMAND_TIMEOUT) -> subprocess.CompletedProcess[str]:
+def run(
+    command: list[str], *, timeout: float = COMMAND_TIMEOUT, cwd: Path | None = None
+) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
             command,
@@ -33,7 +35,7 @@ def run(command: list[str], *, timeout: float = COMMAND_TIMEOUT) -> subprocess.C
             stderr=subprocess.PIPE,
             text=True,
             timeout=timeout,
-            cwd=Path.home(),
+            cwd=cwd or Path.home(),
         )
     except subprocess.TimeoutExpired:
         log(f"Timed out: {' '.join(command)}")
@@ -56,11 +58,40 @@ def registry() -> dict[str, dict]:
     return mounts
 
 
+def update_trunk(path: Path) -> int:
+    record = registry().get(str(path), {})
+    if record.get("status") != "mounted" or record.get("problems") or path.is_symlink():
+        log(f"Skipping trunk update: {path} is not mounted normally")
+        return 0
+    if record.get("name") != "trunk" or record.get("branch") != "trunk":
+        log(f"Skipping trunk update: {path} is not on the trunk branch")
+        return 0
+
+    status = run(["arc", "status", "--short", "--no-ahead-behind"], cwd=path)
+    if status.returncode:
+        log(f"Cannot check {path} ({status.returncode}): {status.stderr.strip()[-1000:]}")
+        return 1
+    if status.stdout.strip():
+        log(f"Skipping trunk update: {path} has local changes")
+        return 0
+
+    result = run(["arc", "pull", "--ff-only", "--quiet", "trunk"], cwd=path, timeout=300)
+    if result.returncode:
+        log(f"Failed to update {path} ({result.returncode}): {(result.stderr or result.stdout).strip()[-1000:]}")
+        return 1
+    log(f"Checked {path} for trunk updates: {result.stdout.strip()[-1000:] or 'OK'}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=("mac", "linux-vm"))
-    parser.add_argument("--slot", choices=SLOTS, help="restore one worktree slot")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--slot", choices=(*SLOTS, "trunk"), help="restore one worktree slot")
+    selection.add_argument("--update-trunk", action="store_true", help="fast-forward the clean macOS trunk worktree")
     args = parser.parse_args()
+    if args.platform != "mac" and (args.slot == "trunk" or args.update_trunk):
+        parser.error("the dedicated trunk worktree is configured for macOS")
 
     home = Path.home()
     # Login-shell PATH is not inherited by systemd/launchd. The primary
@@ -73,13 +104,23 @@ def main() -> int:
             log(f"Missing required command: {program}")
             return 1
 
+    worktrees = home / "arcadia-wt"
+    if args.update_trunk:
+        try:
+            return update_trunk(worktrees / "trunk")
+        except (RuntimeError, ValueError, KeyError) as error:
+            log(str(error))
+            return 1
+
     targets = []
     if args.slot:
-        targets.append((home / "arcadia-wt" / args.slot, args.slot))
+        targets.append((worktrees / args.slot, args.slot))
     else:
         if args.platform == "mac":
             targets.append((home / "arcadia", "arcadia"))
-        targets.extend((home / "arcadia-wt" / slot, slot) for slot in SLOTS)
+        targets.extend((worktrees / slot, slot) for slot in SLOTS)
+        if args.platform == "mac":
+            targets.append((worktrees / "trunk", "trunk"))
     blocked = set()
     deadline = time.monotonic() + MAX_SECONDS
 
@@ -105,15 +146,29 @@ def main() -> int:
                     log(f"Cannot create worktree at non-empty or symbolic path: {path}")
                     blocked.add(name)
                     continue
-                if shutil.which("ya") is None:
+                timeout = min(COMMAND_TIMEOUT, max(1, deadline - time.monotonic()))
+                if name == "trunk":
+                    # Attach to the real trunk branch and reuse an existing object cache.
+                    object_store = (
+                        mounts.get(str(worktrees / "first"), {}).get("object-store")
+                        or mounts.get(str(home / "arcadia"), {}).get("object-store")
+                    )
+                    if not object_store or not Path(object_store).is_dir():
+                        log(f"Waiting for an existing Arc object store before creating {path}")
+                        pending.append(name)
+                        continue
+                    log(f"Creating {path} on trunk with the shared object store")
+                    result = run(["arc", "mount", "--at", "trunk", "--object-store", object_store, str(path)], timeout=timeout)
+                elif shutil.which("ya") is None:
                     log(f"Waiting for ya before creating {path}")
                     pending.append(name)
                     continue
-                log(f"Creating {path} from trunk with a shared object store")
-                result = run(
-                    ["ya", "tool", "arc-wt", "add", name, "--base", "trunk", "--mode", "mount-shared", "--no-hooks"],
-                    timeout=min(COMMAND_TIMEOUT, max(1, deadline - time.monotonic())),
-                )
+                else:
+                    log(f"Creating {path} from trunk with a shared object store")
+                    result = run(
+                        ["ya", "tool", "arc-wt", "add", name, "--base", "trunk", "--mode", "mount-shared", "--no-hooks"],
+                        timeout=timeout,
+                    )
                 if result.returncode:
                     log(f"Failed to create {path} ({result.returncode}): {result.stderr.strip()[-1000:]}")
                 pending.append(name)

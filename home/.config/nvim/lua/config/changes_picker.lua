@@ -1,5 +1,6 @@
 local M = {}
 local ReviewMarks = require("config.review_marks")
+local stats_ns = vim.api.nvim_create_namespace("changes_picker.line_stats")
 local prefer_tree = true
 local folded = {}
 
@@ -106,6 +107,57 @@ local function review_title(picker)
   picker.title = table.concat({ progress, picker.opts.title, view }, " · ")
 end
 
+local function stat_chunks(stat)
+  if not stat or stat.unavailable or stat.binary then
+    local label = not stat and "…" or stat.binary and "binary" or "—"
+    return { { " " .. label .. " ", "Comment" } }
+  end
+  return {
+    { " +" .. stat.added, "SnacksPickerGitStatusAdded" },
+    { " −" .. stat.removed .. " ", "SnacksPickerGitStatusDeleted" },
+  }
+end
+
+local function show_total(picker)
+  if (picker.opts.review_vcs or picker.opts.changes_scopes) and picker.input.win:valid() then
+    vim.api.nvim_buf_set_extmark(picker.input.win.buf, stats_ns, 0, 0, {
+      id = 1,
+      virt_text = stat_chunks(picker.changes_stats),
+      virt_text_pos = "right_align",
+      right_gravity = false,
+      priority = 0,
+    })
+  end
+end
+
+local function stop_stats(picker)
+  if picker.changes_stats_task then
+    picker.changes_stats_task:abort()
+    picker.changes_stats_task = nil
+  end
+end
+
+local function set_files(picker, files)
+  picker.changes_files = files
+  if not (picker.opts.review_vcs or picker.opts.changes_scopes) then
+    return
+  end
+  local async = require("snacks.picker.util.async")
+  picker.changes_stats_task = async.new(function()
+    local task = async.running()
+    local stats = require("config.change_stats").collect(files, picker.opts)
+    vim.schedule(function()
+      if picker.closed or picker.changes_stats_task ~= task then
+        return
+      end
+      picker.changes_stats_task = nil
+      picker.changes_stats = stats
+      show_total(picker)
+      picker.list:update({ force = true })
+    end)
+  end)
+end
+
 local function redraw_reviews()
   if vim.in_fast_event() then
     return vim.schedule(redraw_reviews)
@@ -120,6 +172,19 @@ local function redraw_reviews()
 end
 
 function M.open(opts)
+  local overlay = vim.t.changes_position
+    or require("config.diff_navigation").displayed_path()
+    or (package.loaded["diffview.lib"] and require("diffview.lib").get_current_view())
+  local function switch_diff(picker, item)
+    if not item or item.dir or not opts.open_diff then
+      return
+    end
+    local path = require("config.diff_navigation").displayed_path()
+    if overlay and path == item.file then
+      return picker:close()
+    end
+    opts.open_diff(picker, item)
+  end
   local finder, preview, confirm = opts.finder, opts.preview, opts.confirm
 
   return Snacks.picker(vim.tbl_extend("force", opts, {
@@ -128,6 +193,8 @@ function M.open(opts)
     end,
     focus = "list",
     show_empty = true,
+    on_show = show_total,
+    on_close = stop_stats,
     matcher = { sort_empty = false },
     formatters = { file = { filename_only = true } },
     filter = {
@@ -158,7 +225,7 @@ function M.open(opts)
         for _, item in ipairs(result) do
           review:add(item)
         end
-        picker.changes_files = result
+        set_files(picker, result)
         redraw_reviews()
         return rows(result)
       end
@@ -171,7 +238,7 @@ function M.open(opts)
             emit(Snacks.picker.util.shallow_copy(item))
           end
         end)
-        picker.changes_files = files
+        set_files(picker, files)
         redraw_reviews()
         if tree then
           for _, row in ipairs(rows(files)) do
@@ -185,10 +252,18 @@ function M.open(opts)
       local done, total = picker.changes_review:count(item)
       local checked = total > 0 and done == total
       local marker = checked and "✓ " or done > 0 and "◐ " or "  "
+      local counts = not item.dir and picker.changes_stats and stat_chunks(picker.changes_stats.files[item.file])
       parts[#parts + 1] = { marker, checked and "DiagnosticOk" or "Comment" }
       if not item.name then
         parts[#parts + 1] = { item.status .. " ", "Comment" }
-        parts[#parts + 1] = { item.text, checked and "Comment" or nil }
+        local path = item.text
+        if counts then
+          local width = vim.api.nvim_win_get_width(picker.list.win.win)
+          local offset = Snacks.picker.highlight.offset
+          local available = width - offset(parts, { char_idx = true }) - offset(counts, { char_idx = true }) - 2
+          path = Snacks.picker.util.truncate(path, math.max(available, 1), true)
+        end
+        parts[#parts + 1] = { path, checked and "Comment" or nil }
       elseif item.dir then
         parts[#parts + 1] = { item.open and "▾ " or "▸ ", "SnacksPickerTree" }
         parts[#parts + 1] = { item.name, checked and "Comment" or "SnacksPickerDirectory" }
@@ -197,6 +272,14 @@ function M.open(opts)
           item = vim.tbl_extend("force", item, { filename_hl = "Comment" })
         end
         vim.list_extend(parts, Snacks.picker.format.git_status(item, picker))
+      end
+      if counts then
+        parts[#parts + 1] = {
+          col = 0,
+          virt_text = counts,
+          virt_text_pos = "right_align",
+          hl_mode = "combine",
+        }
       end
       return parts
     end,
@@ -219,9 +302,18 @@ function M.open(opts)
         closed[item.file] = item.open or nil
         return redisplay(picker, item.file, true)
       end
+      if opts.open_diff then
+        return switch_diff(picker, item)
+      end
       return confirm(picker, item)
     end,
     actions = {
+      edit_file = function(picker, item)
+        if item and not item.dir then
+          return confirm(picker, item)
+        end
+        picker:action("confirm")
+      end,
       toggle_tree = function(picker, item)
         local tree = not picker.opts.changes_tree
         prefer_tree, picker.opts.changes_tree = tree, tree
@@ -242,13 +334,15 @@ function M.open(opts)
         end
       end,
       refresh_changes = function(picker)
-        picker.changes_files = nil
+        stop_stats(picker)
+        picker.changes_files, picker.changes_stats = nil, nil
+        show_total(picker)
         picker.list:set_target()
         picker:find()
       end,
       open_diff = function(picker, item)
         if item and not item.dir and opts.open_diff then
-          opts.open_diff(picker, item)
+          switch_diff(picker, item)
         end
       end,
     },
@@ -258,7 +352,7 @@ function M.open(opts)
           c = "toggle_reviewed",
           t = "toggle_tree",
           r = "refresh_changes",
-          o = "confirm",
+          o = "edit_file",
           d = opts.open_diff and "open_diff",
         },
       },

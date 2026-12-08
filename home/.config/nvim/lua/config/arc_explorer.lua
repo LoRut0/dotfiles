@@ -1,66 +1,142 @@
 local M = {}
+local changes = require("config.review_changes")
+M.tree_status = changes.arc_status
 
-local codes = { modified = "M", typechange = "T", ["new file"] = "A", deleted = "D", renamed = "R", copied = "C" }
+local function read_status(root, cwd, untracked, done)
+  local cmd = { "arc", "status", "--json", "-u", untracked and "all" or "no", "--", "." }
+  vim.system(
+    cmd,
+    { cwd = cwd, text = true, timeout = 15000 },
+    vim.schedule_wrap(function(result)
+      if result.code == 0 then
+        local ok, data = pcall(vim.json.decode, result.stdout)
+        if ok and type(data) == "table" and type(data.status) == "table" then
+          return done(changes.arc_status(root, data.status))
+        end
+      end
+      done()
+    end)
+  )
+end
 
-function M.tree_status(root, groups)
-  local paths = {}
-  for _, entry in ipairs(groups.staged or {}) do
-    paths[entry.path] = (codes[entry.status] or "M") .. " "
+local function refresh_status(opts, ctx, root, checkout, base)
+  local picker, cwd = ctx.picker, ctx.filter.cwd
+  if picker._arc_redrawing then
+    return
   end
-  for _, entry in ipairs(groups.changed or {}) do
-    local staged = (paths[entry.path] or " "):sub(1, 1)
-    paths[entry.path] = staged .. (codes[entry.status] or "M")
-  end
-  for _, entry in ipairs(groups.untracked or {}) do
-    paths[entry.path] = "??"
-  end
-  for _, entry in ipairs(groups.unmerged or {}) do
-    paths[entry.path] = "UU"
+  picker._arc_requests = picker._arc_requests or {}
+  local current = picker._arc_requests[cwd]
+  if current and current.base == base then
+    current.pending = true
+    return
   end
 
+  local request = { base = base }
+  picker._arc_requests[cwd] = request
+  local function done(entries)
+    if picker._arc_requests[cwd] ~= request then
+      return
+    end
+    picker._arc_requests[cwd] = nil
+    if picker.closed or picker.opts.modified or require("config.diff_base").get(checkout) ~= base then
+      return
+    end
+    if entries and require("snacks.explorer.git")._update(cwd, entries) then
+      picker.list:set_target()
+      picker._arc_redrawing = true
+      picker:find()
+      picker._arc_redrawing = nil
+    end
+    if request.pending then
+      refresh_status(opts, ctx, root, checkout, base)
+    end
+  end
+
+  if not base then
+    return read_status(root, cwd, opts.git_untracked, done)
+  end
+  -- Keep the comparison alive when a fold cancels the row finder.
   local entries = {}
-  for path, status in pairs(paths) do
-    entries[#entries + 1] = { file = root .. "/" .. path, status = status }
+  local task = require("snacks.picker.util.async").new(function()
+    changes.finder(root and "arc" or "git", checkout, cwd, base, opts.git_untracked, ctx, true)(function(item)
+      entries[#entries + 1] = item
+    end)
+  end)
+  task:on("error", function(err)
+    entries = nil
+    Snacks.notify.error(tostring(err))
+  end)
+  task:on(
+    "done",
+    vim.schedule_wrap(function()
+      done(entries)
+    end)
+  )
+end
+
+local function modified_files(ctx, scope, base)
+  local search = require("snacks.picker.source.explorer").get_state(ctx.picker):setup(ctx)
+  ctx.picker.matcher.opts.keep_parents = search
+  if not scope then
+    return function() end
   end
-  return entries
+  local find = changes.finder(scope.vcs, scope.root, scope.cwd, base, true, ctx)
+  return function(emit)
+    -- Build just the changed paths, including ancestors that were deleted on disk.
+    local tree = require("snacks.explorer.tree").new()
+    local root = tree:find(scope.cwd)
+    find(function(change)
+      local path = vim.fs.relpath(scope.cwd, change.file)
+      if path then
+        change.path, change.cwd, change.scope, change.base = path, scope.cwd, scope, base
+        local dir = root
+        for name in path:gmatch("([^/]+)/") do
+          dir = tree:child(dir, name, "directory")
+          dir.dir = true
+        end
+        tree:child(dir, vim.fs.basename(path), "file").change = change
+      end
+    end)
+    if not next(root.children) then
+      return
+    end
+    local rows = {}
+    tree:walk(root, function(node)
+      local parent = rows[node.parent]
+      local row = node.change or { file = node.path }
+      row.parent, row.dir, row.open, row.last = parent, node.dir, node.dir, node.last
+      row.text = row.path or vim.fs.relpath(scope.cwd, node.path)
+      row.sort = parent and (parent.sort .. (node.dir and "!" or "#") .. node.name .. " ") or ""
+      row.internal = not parent and search
+      rows[node] = row
+      emit(row)
+    end, { all = true })
+  end
 end
 
 function M.finder(opts, ctx, collapsed)
   local cwd = ctx.filter.cwd
-  local root = opts.git_status and require("config.arcadia").find_root(cwd)
+  local scope = (opts.git_status or opts.modified) and changes.scope(cwd)
+  local checkout = scope and scope.root
+  local root = scope and scope.vcs == "arc" and checkout
+  local base = checkout and require("config.diff_base").get(checkout)
+  if opts.modified then
+    return modified_files(ctx, scope, base)
+  end
   local find
   if collapsed then
     find = function(cb)
-      local status = root and require("snacks.explorer.tree"):find(cwd).status or nil
+      local status = checkout and require("snacks.explorer.tree"):find(cwd).status or nil
       cb({ text = cwd, file = cwd, dir = true, open = false, status = status })
     end
   else
-    local tree_opts = root and vim.tbl_extend("force", opts, { git_status = false }) or opts
+    local tree_opts = (root or base) and vim.tbl_extend("force", opts, { git_status = false }) or opts
     find = require("snacks.picker.source.explorer").explorer(tree_opts, ctx)
   end
-  if not root or vim.fn.executable("arc") ~= 1 then
-    return find
+  if base or (root and vim.fn.executable("arc") == 1) then
+    refresh_status(opts, ctx, root, checkout, base)
   end
-
-  -- Use the picker's async process so closing or replacing a search cancels it.
-  local read = require("snacks.picker.source.proc").proc({
-    cmd = "arc",
-    args = { "status", "--json", "-u", opts.git_untracked and "all" or "no", "--", "." },
-    cwd = cwd,
-    raw = true,
-    notify = false,
-  }, ctx)
-  return function(cb)
-    local chunks = {}
-    read(function(chunk)
-      chunks[#chunks + 1] = chunk.text
-    end)
-    local ok, result = pcall(vim.json.decode, table.concat(chunks))
-    local entries = ok and M.tree_status(root, result.status or {}) or {}
-    -- Feed the same tree used by Snacks for icons, parent folders and ]g / [g.
-    require("snacks.explorer.git")._update(cwd, entries)
-    find(cb)
-  end
+  return find
 end
 
 return M
