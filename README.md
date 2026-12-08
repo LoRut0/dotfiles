@@ -270,8 +270,8 @@ or `~/.local/bin/arc-autostart linux-vm --slot first` on the VM, replacing
 ## Arc compilation databases
 
 The `mac` and `linux-vm` profiles include the `arc_compdb` package, which links
-the Bash script `arc-compdb` into `~/.local/bin`. Both profiles already add that
-directory to Zsh's `PATH`. It requires Bash 3.2+, Python 3 and a mounted Arc
+the Python script `arc-compdb` into `~/.local/bin`. Both profiles already add that
+directory to Zsh's `PATH`. It requires Python 3 and a mounted Arc
 checkout with `ya`; it works independently of any editor or VS Code workspace.
 
 Run it from a service/library directory containing `ya.make`, or pass that
