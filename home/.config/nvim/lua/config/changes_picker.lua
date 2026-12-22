@@ -186,6 +186,7 @@ function M.open(opts)
     opts.open_diff(picker, item)
   end
   local finder, preview, confirm = opts.finder, opts.preview, opts.confirm
+  local full = opts.review_base ~= "branch"
 
   return Snacks.picker(vim.tbl_extend("force", opts, {
     config = function(config)
@@ -193,8 +194,27 @@ function M.open(opts)
     end,
     focus = "list",
     show_empty = true,
-    on_show = show_total,
-    on_close = stop_stats,
+    on_show = function(picker)
+      show_total(picker)
+      if full then
+        local left, right = vim.keycode("<ScrollWheelLeft>"), vim.keycode("<ScrollWheelRight>")
+        -- Wheel events target the window under the pointer, even when the preview has focus.
+        picker.tree_wheel = vim.on_key(function(key)
+          if key ~= left and key ~= right then
+            return
+          end
+          if picker.opts.changes_tree and vim.fn.getmousepos().winid == picker.list.win.win then
+            return ""
+          end
+        end)
+      end
+    end,
+    on_close = function(picker)
+      if picker.tree_wheel then
+        vim.on_key(nil, picker.tree_wheel)
+      end
+      stop_stats(picker)
+    end,
     matcher = { sort_empty = false },
     formatters = { file = { filename_only = true } },
     filter = {
