@@ -1,0 +1,84 @@
+#!/usr/bin/python3 -I
+"""Remember attached Zellij sessions and reopen them once per macOS boot."""
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+APP = Path.home() / "Applications/Zellij.app"
+ZELLIJ = APP / "Contents/MacOS/zellij"
+STATE = Path.home() / "Library/Application Support/zellij-restore/windows.json"
+CLOSE_GRACE = 45
+
+
+def run(*args):
+    return subprocess.check_output(args, text=True, timeout=5, stdin=subprocess.DEVNULL)
+
+
+def sessions():
+    known, attached, unavailable = set(), [], set()
+    for row in run(ZELLIJ, "list-sessions", "--no-formatting").splitlines():
+        # Names can contain spaces. Never pass an option or a remote URL to open.
+        name, sep, status = row.rpartition(" [Created ")
+        if not sep:
+            raise RuntimeError("Unexpected Zellij session list format")
+        if not name or name.startswith("-") or "/" in name:
+            continue
+        known.add(name)
+        if "EXITED" in status:
+            continue
+        try:
+            clients = run(ZELLIJ, "-s", name, "action", "list-clients")
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # One slow server should not prevent tracking the other windows.
+            unavailable.add(name)
+            continue
+        if re.search(r"^\s*\d+\s", clients, re.MULTILINE):
+            attached.append(name)
+    return known, attached, unavailable
+
+
+def save(state):
+    STATE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temp = STATE.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n")
+    temp.replace(STATE)
+
+
+def main():
+    os.umask(0o077)
+    # A stale session inherited from a shell can appear as "(current)" after exit.
+    for key in ("ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID"):
+        os.environ.pop(key, None)
+    if not ZELLIJ.is_file():
+        return
+    boot = run("/usr/sbin/sysctl", "-n", "kern.bootsessionuuid").strip()
+    if not boot:
+        raise RuntimeError("Missing macOS boot identifier")
+    old = json.loads(STATE.read_text()) if STATE.exists() else {}
+    known, attached, unavailable = sessions()
+    now = int(time.time())
+    windows = dict.fromkeys(attached)
+    for name, missing_since in old.get("windows", {}).items():
+        if name in windows:
+            continue
+        if name in unavailable:
+            windows[name] = missing_since
+        elif old["boot"] != boot:
+            if name in known:
+                run("/usr/bin/open", "-g", "-n", "-a", APP, "--args", "terminal",
+                    "--standalone", name)
+                windows[name] = None
+        # macOS can disconnect windows one by one while shutting down.
+        elif missing_since is None or now - missing_since < CLOSE_GRACE:
+            windows[name] = missing_since or now
+    state = {"boot": boot, "windows": windows}
+    if state != old:
+        save(state)
+
+
+if __name__ == "__main__":
+    main()

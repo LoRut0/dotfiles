@@ -3,6 +3,49 @@ local M = {}
 local terminals = {}
 local api = vim.api
 
+-- Keep listening on the PTY buffer when Snacks hides the split. Only relay
+-- Codex's OSC 7501 records, never arbitrary terminal output or prompt text.
+local function zellij_attention(buf)
+  if not vim.env.ZELLIJ or not api.nvim_ui_send then
+    return
+  end
+  local active = {}
+  local states = { idle = true, working = true, blocked = true, done = true, error = true }
+  api.nvim_create_autocmd("TermRequest", {
+    buffer = buf,
+    desc = "Relay Codex status to Zellij",
+    callback = function(ev)
+      local sequence = ev.data.sequence
+      if not vim.startswith(sequence, "\27]7501;") then
+        return
+      end
+      -- Startup dialogs have independent records, including their own clear.
+      local id = sequence:match(":id=[%w_./-]+$") or ""
+      local report = sequence:sub(1, #sequence - #id)
+      if report == "\27]7501;state=clear" then
+        active[id] = nil
+      else
+        local state, suffix = report:match("^\27]7501;state=(%a+):app=codex(.*)$")
+        if not states[state] or (suffix ~= "" and not suffix:match("^:kind=%a+$")) then
+          return
+        end
+        active[id] = true
+      end
+      api.nvim_ui_send(sequence .. "\27\\")
+    end,
+  })
+  api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
+    buffer = buf,
+    desc = "Clear remaining Codex status in Zellij",
+    callback = function()
+      for id in pairs(active) do
+        api.nvim_ui_send("\27]7501;state=clear" .. id .. "\27\\")
+      end
+      active = {}
+    end,
+  })
+end
+
 local function use_split_background(buf)
   vim.b[buf].codex_terminal = true
   -- The stock OSC 11 handler reports black in dark mode. Codex derives the
@@ -82,6 +125,7 @@ function M.open(cmd, opts)
   )
   api.nvim_buf_call(term.buf, function()
     use_split_background(term.buf)
+    zellij_attention(term.buf)
     vim.fn.jobstart(cmd, {
       term = true,
       cwd = opts.cwd,

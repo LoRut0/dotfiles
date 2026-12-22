@@ -24,6 +24,15 @@ end
 local function line()
 	return api.nvim_get_current_line()
 end
+local function listed_unnamed()
+	local ids = {}
+	for _, buf in ipairs(fn.getbufinfo({ buflisted = 1 })) do
+		if buf.name == "" then
+			ids[#ids + 1] = buf.bufnr
+		end
+	end
+	return ids
+end
 local nav = require("config.diff_navigation")
 require("snacks").setup({ picker = { config = nav.configure_picker } })
 vim.keymap.set("n", "gr", function()
@@ -43,8 +52,7 @@ local ok, err = xpcall(function()
 	git("add", "sample.py")
 	fn.writefile({ "def outer():", "    return 2", "", "outer()" }, path)
 	fn.mkdir(root .. "/bin")
-	fn.writefile({ "#!/bin/sh", 'exec git "$@"' }, root .. "/bin/arc")
-	fn.setfperm(root .. "/bin/arc", "rwx------")
+	assert(vim.uv.fs_symlink(fn.exepath("git"), root .. "/bin/arc"))
 	vim.env.PATH = root .. "/bin:" .. vim.env.PATH
 	vim.cmd.tabnew()
 	local left = api.nvim_get_current_win()
@@ -82,6 +90,15 @@ local ok, err = xpcall(function()
 	assert(line() == "outer()")
 	key("gB")
 	assert(line() == "    return lost()")
+	vim.cmd.tabclose()
+	-- The working buffer keeps the gd dispatcher in normal editor windows.
+	vim.cmd.tabedit(fn.fnameescape(path))
+	vim.wo.foldmethod = "manual"
+	vim.cmd("1,3fold")
+	api.nvim_win_set_cursor(0, { 4, 0 })
+	assert(fn.foldclosed(1) == 1)
+	key("gd")
+	assert(line() == "def outer():" and fn.foldclosed(1) == -1, "native gd reveals the definition")
 	vim.cmd.tabclose()
 	local ref = "  $ref: 'basic_types.yaml#/components/schemas/TemplatePrice'"
 	local yaml = root .. "/common-responses.yaml"
@@ -131,6 +148,7 @@ local ok, err = xpcall(function()
 		end), "working target still diffed against the source")
 		key("gb")
 		assert(api.nvim_get_current_win() == w and line() == ref)
+		assert(fn.foldclosed(4) == -1, "returning to the YAML reference reveals its line")
 		assert(api.nvim_win_call(w, function()
 			return fn.diff_hlID(4, 3) == 0
 		end), "history restored a stale comparison")
@@ -170,6 +188,9 @@ local ok, err = xpcall(function()
 		for i = 1, 80 do
 			cpp[#cpp + 1] = "// shared " .. i
 		end
+		cpp[8] = "int folded();"
+		cpp[9] = "int caller() { return folded(); }"
+		cpp[65] = "int folded() { return 7; }"
 		cpp[#cpp + 1] = "int second() { return value(); }"
 		fn.writefile(cpp, source)
 		fn.writefile({ "inline int value() { return 7; }" }, header)
@@ -197,6 +218,33 @@ local ok, err = xpcall(function()
 		wait_for(function()
 			return vim.lsp.get_client_by_id(id).initialized
 		end, "clangd initialization")
+		local definition_rows = { [old] = 65, [working] = 67 }
+		local function visible_definition()
+			vim.cmd.redraw()
+			for w, row in pairs(definition_rows) do
+				api.nvim_win_call(w, function()
+					assert(vim.deep_equal(api.nvim_win_get_cursor(w), { row, 4 }), "exact symbol position")
+					assert(fn.foldclosed(row) == -1 and fn.screenpos(w, row, 5).row > 0, "definition is visible")
+					assert(fn.winsaveview().topline == row - 5, "jump keeps the context above the definition")
+					assert(fn.foldclosed(22) > 0, "unrelated fold stays closed")
+				end)
+			end
+		end
+		for _, win in ipairs({ working, old }) do
+			vim.cmd("windo normal! zM")
+			api.nvim_set_current_win(win)
+			api.nvim_win_set_cursor(win, { 9, assert(cpp[9]:find("folded", 1, true)) - 1 })
+			assert(fn.foldclosed(definition_rows[win]) > 0, "definition must start inside a closed diff fold")
+			key("gd")
+			wait_for(function() return line() == cpp[65] end, "definition inside a diff fold")
+			visible_definition()
+			key("gb")
+			assert(api.nvim_get_current_win() == win and line() == cpp[9])
+			key("gB")
+			visible_definition()
+			key("gb")
+		end
+		api.nvim_set_current_win(working)
 		local h = fn.bufadd(header)
 		fn.bufload(h)
 		api.nvim_buf_set_lines(h, 0, 0, false, { "// unsaved" })
@@ -247,6 +295,7 @@ local ok, err = xpcall(function()
 							return picker.preview.item == item and api.nvim_win_call(preview, line) == preview_line
 						end, "preview the selected revision")
 						assert(item.line == preview_line and api.nvim_win_get_cursor(preview)[1] == row)
+						assert(api.nvim_win_call(preview, function() return fn.foldclosed(row) == -1 end))
 						local symbol = preview_line:match("([%w_]+)%(")
 						assert(preview_line:sub(item.pos[2] + 1, item.end_pos[2]) == symbol, "highlight the definition")
 					end
@@ -309,6 +358,18 @@ local ok, err = xpcall(function()
 		wait_for(function() return nav.displayed_path() == header end, "single-result definition picker")
 		assert(api.nvim_get_current_win() == old and api.nvim_win_get_cursor(old)[1] == 1)
 		key("gb")
+		vim.cmd.tabedit(fn.fnameescape(source))
+		vim.wo.foldmethod = "manual"
+		vim.cmd("60,75fold")
+		api.nvim_win_set_cursor(0, { 9, assert(cpp[9]:find("folded", 1, true)) - 1 })
+		assert(fn.foldclosed(67) == 60)
+		key("gd")
+		choose_location("lsp_definitions", source, 67, "<Esc>", cpp[65])
+		assert(fn.foldclosed(67) == 60 and line() == cpp[9], "cancelling keeps the editor fold closed")
+		key("gd")
+		choose_location("lsp_definitions", source, 67, "<CR>", cpp[65])
+		assert(fn.foldclosed(67) == -1 and line() == cpp[65], "clangd reveals the folded implementation")
+		vim.cmd.tabclose()
 		Snacks.config.picker.sources = sources
 		-- An ordinary :edit supplies its line after it has replaced a pane.
 		api.nvim_set_current_win(working)
@@ -352,6 +413,7 @@ local ok, err = xpcall(function()
 		return view and view.cur_layout.b and view.cur_layout.b:is_file_open() and nav.displayed_path() == path
 	end, "native Diffview pair")
 	local native = api.nvim_get_current_tabpage()
+	local unnamed = listed_unnamed()
 	api.nvim_set_current_win(view.cur_layout.b.id)
 	vim.cmd("normal! G0zv")
 	vim.wait(20)
@@ -359,6 +421,7 @@ local ok, err = xpcall(function()
 	wait_for(function()
 		return api.nvim_get_current_tabpage() ~= native and line() == "def outer():"
 	end, "native paired jump")
+	assert(vim.deep_equal(listed_unnamed(), unnamed), "a paired jump added an unnamed buffer")
 	key("gb")
 	assert(api.nvim_get_current_tabpage() == native)
 	Snacks.picker.pick({ items = { { file = yaml, pos = { 2, 4 }, text = yaml } }, auto_confirm = true })
@@ -410,10 +473,12 @@ local ok, err = xpcall(function()
 		end
 		error("Missing fixture file " .. file)
 	end
+	unnamed = listed_unnamed()
 	select_file(source.open_at(false, "arc", root), path, "<CR>")
 	wait_for(function()
 		return nav.displayed_path() == path and not require("diffview.lib").get_current_view()
 	end, "Arc file diff")
+	assert(vim.deep_equal(listed_unnamed(), unnamed), "opening the diff changed the list of unnamed buffers")
 	local tab = api.nvim_get_current_tabpage()
 	local win = api.nvim_get_current_win()
 	local original = api.nvim_get_current_buf()
@@ -427,6 +492,11 @@ local ok, err = xpcall(function()
 	assert(tab == api.nvim_get_current_tabpage() and win == api.nvim_get_current_win() and vim.bo[original].modified)
 	select_file(source.open(false), path, "o")
 	assert(api.nvim_get_current_buf() == original and not vim.wo.diff)
+	assert(vim.deep_equal(listed_unnamed(), unnamed), "opening the working copy added an unnamed buffer")
+	vim.cmd.tabclose()
+	select_file(source.open(false), root .. "/other.py", "o")
+	assert(api.nvim_buf_get_name(0) == root .. "/other.py" and not vim.wo.diff)
+	assert(vim.deep_equal(listed_unnamed(), unnamed), "editing the current diff file added an unnamed buffer")
 end, debug.traceback)
 fn.delete(root, "rf")
 assert(ok, err)

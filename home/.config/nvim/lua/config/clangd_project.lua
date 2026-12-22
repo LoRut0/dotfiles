@@ -91,6 +91,7 @@ function M.before_init(params, config)
     -- Unlike root_dir alone, this tells clangd to use the project's database
     -- for dependency headers outside the project directory too.
     params.initializationOptions.compilationDatabasePath = root
+    config.init_options = params.initializationOptions
   end
 end
 

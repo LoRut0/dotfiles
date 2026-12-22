@@ -1,8 +1,10 @@
--- Track only cursor and background cells; Neovim remains the terminal renderer.
+-- Track cursor and cell styles; Neovim remains the terminal renderer.
 -- Codex's synchronized repaint ends with its composer cursor. The contiguous
 -- painted band containing it gives the input bounds without reading footer text.
 local Screen = {}
 Screen.__index = Screen
+-- Codex leaves two columns for its prompt glyph and separator.
+local input_col = 3
 
 function Screen.new(width, height, on_status, on_frame)
   local self = setmetatable({ pending = "", bg = false, visible = false }, Screen)
@@ -20,8 +22,11 @@ function Screen:resize(width, height)
   self.x, self.y, self.top, self.bottom = 1, 1, 1, height
 end
 
-function Screen:paint(row, first, last)
+function Screen:paint(row, first, last, printed)
   self.cells[row] = self.cells[row] or {}
+  if first <= input_col and last >= input_col then
+    self.cells[row].dim_input = printed and self.dim or nil
+  end
   for col = math.max(1, first), math.min(self.width, last) do
     self.cells[row][col] = self.bg
   end
@@ -77,14 +82,26 @@ function Screen:band()
   while last < self.height and matches(last + 1) do
     last = last + 1
   end
-  return { first = first, last = last, width = self.width, height = self.height }
+  local band = { first = first, last = last, width = self.width, height = self.height }
+  -- The empty composer draws dim placeholder text under its cursor. Going
+  -- home in a nonempty command moves the cursor there without the dim style.
+  if last == first + 2 and self.y == first + 1 and self.x == input_col and self.cells[self.y].dim_input then
+    band.empty = true
+  end
+  return band
 end
 
 function Screen:sgr(params)
   local i = 1
   while i <= #params do
     local p = params[i]
-    if p == 0 or p == 49 then
+    if p == 0 then
+      self.bg, self.dim = false, nil
+    elseif p == 2 then
+      self.dim = true
+    elseif p == 22 then
+      self.dim = nil
+    elseif p == 49 then
       self.bg = false
     elseif (p >= 40 and p <= 47) or (p >= 100 and p <= 107) then
       self.bg = tostring(p)
@@ -224,7 +241,7 @@ function Screen:ascii(count)
       self:linefeed()
     end
     local take = math.min(count, math.max(1, self.width - self.x + 1))
-    self:paint(self.y, self.x, self.x + take - 1)
+    self:paint(self.y, self.x, self.x + take - 1, true)
     self.x = self.x + take
     count = count - take
   end
@@ -308,7 +325,7 @@ function Screen:feed(data)
         self.x = 1
         self:linefeed()
       end
-      self:paint(self.y, self.x, self.x + width - 1)
+      self:paint(self.y, self.x, self.x + width - 1, true)
       self.x = self.x + width
       i = i + size
     end

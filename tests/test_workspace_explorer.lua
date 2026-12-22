@@ -40,9 +40,12 @@ opts.pattern = "update/post"
 local picker = Snacks.explorer(opts)
 
 local function check_rows(label, groups)
-  assert(vim.wait(5000, function()
-    return not picker:is_active()
-  end), label .. " timed out")
+  assert(
+    vim.wait(5000, function()
+      return not picker:is_active() and not picker.list.paused
+    end),
+    label .. " timed out"
+  )
   local expected = vim.iter(groups):flatten():totable()
   local rows = {}
   for item in picker:iter() do
@@ -71,5 +74,27 @@ picker.opts.actions.open_filter(picker)
 picker.input:set("update/post")
 picker:find()
 check_rows("Repeated search", expanded)
+
+-- Each root contains a view.cpp. Clear the query on the one in the second root.
+local target = tmp .. "/" .. other .. "/update/post/view.cpp"
+for item, index in picker:iter() do
+  if item.file == target then
+    picker.list:view(index)
+    break
+  end
+end
+assert(picker:current().file == target)
+picker:action("clear_filter")
+assert(
+  vim.wait(3000, function()
+    local item = picker:current()
+    return not picker:is_active()
+      and picker.input.filter:is_empty()
+      and item
+      and item.workspace_root == tmp .. "/" .. other
+      and item.file == target
+  end),
+  "Clearing the filter lost the selection in the second workspace root"
+)
 picker:close()
 print("Workspace Explorer tree order verified")

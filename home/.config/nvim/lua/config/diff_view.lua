@@ -1,7 +1,8 @@
 local M = {}
 local api, fn = vim.api, vim.fn
 local sessions, free_namespaces = {}, {}
-local bounded_height = fn.has("nvim-0.12") == 1
+local screen_rows = require("config.screen_rows")
+local skip_columns = screen_rows.skip_columns
 
 local highlights = {
   old = {
@@ -250,6 +251,11 @@ local function align(s)
   end
   paint(old, s.ns, old_pad)
   paint(new, s.ns, new_pad)
+  api.nvim_exec_autocmds("User", {
+    pattern = "ReviewDiffLayoutChanged",
+    modeline = false,
+    data = { old.win, new.win },
+  })
 end
 
 local function visible_layout_changed(pane)
@@ -284,39 +290,7 @@ local function view_top(pane, view)
   if not row then
     return
   end
-  local skipped = 0
-  if view.skipcol > 0 then
-    skipped = api.nvim_win_text_height(pane.win, {
-      start_row = row.line - 1,
-      start_vcol = 0,
-      end_row = row.line - 1,
-      end_vcol = view.skipcol,
-    }).all
-  end
-  return row.top - view.topfill + skipped
-end
-
-local function skip_columns(line, rows)
-  if rows <= 0 then
-    return 0
-  end
-  local opts = { start_row = line - 1, start_vcol = 0, end_row = line - 1 }
-  if bounded_height then
-    opts.max_height = rows
-    return api.nvim_win_text_height(0, opts).end_vcol
-  end
-  -- On 0.11 text_height accepts end_vcol but cannot stop at a screen row.
-  local lo, hi = 0, fn.virtcol({ line, "$" })
-  while lo < hi do
-    local mid = math.ceil((lo + hi) / 2)
-    opts.end_vcol = mid
-    if api.nvim_win_text_height(0, opts).all <= rows then
-      lo = mid
-    else
-      hi = mid - 1
-    end
-  end
-  return lo
+  return screen_rows.view_top(pane.win, row.top, view)
 end
 
 local function row_at(pane, top)
@@ -333,6 +307,19 @@ local function row_at(pane, top)
   return pane.text[lo], pane.text[lo - 1]
 end
 
+local function set_view_top(pane, top, view)
+  local row = row_at(pane, top)
+  if not row or row.top - top >= screen_rows.height(pane.win) then
+    return
+  end
+  api.nvim_win_call(pane.win, function()
+    view = view or {}
+    view.topline, view.topfill = row.line, math.max(0, row.top - top)
+    view.skipcol = skip_columns(row.line, top - row.top)
+    fn.winrestview(view)
+  end)
+end
+
 -- Native scrollbind tracks logical lines. Translate the part of a wrapped
 -- line at the top into a continuation or filler on the other side.
 local function sync_scroll(from, to)
@@ -341,7 +328,7 @@ local function sync_scroll(from, to)
   end
   local view = api.nvim_win_call(from.win, fn.winsaveview)
   -- The displayed filler is capped at one viewport and loses the exact offset.
-  if view.topfill > 0 and view.topfill >= api.nvim_win_get_height(from.win) - 1 then
+  if view.topfill > 0 and view.topfill >= screen_rows.height(from.win) - 1 then
     return
   end
   local top = view_top(from, view)
@@ -352,30 +339,18 @@ local function sync_scroll(from, to)
   end
   -- Only correct wrapping within a shared viewport. Focusing a pane can
   -- move its cursor out of filler without scrolling the other pane.
-  local height = math.min(api.nvim_win_get_height(from.win), api.nvim_win_get_height(to.win))
+  local height = math.min(screen_rows.height(from.win), screen_rows.height(to.win))
   if not top or top == peer_top or (peer_top and math.abs(top - peer_top) >= height) then
     return
   end
-  local row = row_at(to, top)
-  if row then
-    local offset = top - row.top
-    local height = api.nvim_win_get_height(to.win)
-    if -offset >= height then
-      return
-    end
-    local fill = math.max(0, -offset)
-    api.nvim_win_call(to.win, function()
-      local view = { topline = row.line, topfill = fill, skipcol = skip_columns(row.line, offset) }
-      fn.winrestview(view)
-    end)
-  end
+  set_view_top(to, top)
 end
 
 -- Neovim always leaves at least one real buffer line visible. When the
 -- entire viewport belongs to the other revision, cover that out-of-place
 -- line with filler and show which lines the wheel is passing.
 local function show_gap(s, blank, content, top)
-  local height = api.nvim_win_get_height(blank.win)
+  local height = screen_rows.height(blank.win)
   local width = api.nvim_win_get_width(blank.win)
   local prefix = content == s.panes[2] and "+" or "-"
   local gutter = math.max(blank.textoff, #tostring(api.nvim_buf_line_count(content.buf)) + 2)
@@ -419,7 +394,7 @@ local function show_gap(s, blank, content, top)
 end
 
 local function position_gap(s, blank, content, top)
-  local height = api.nvim_win_get_height(blank.win)
+  local height = screen_rows.height(blank.win)
   local row, prev = row_at(blank, top)
   local anchor = row or prev
   local fill = row and math.max(0, row.top - top) or height
@@ -454,11 +429,22 @@ local function position_gap(s, blank, content, top)
   s.gap_top = top
 end
 
+local function bind_gap(s, blank, content)
+  s.gap_cursorbind = vim.wo[blank.win].cursorbind
+  s.gap_scrolloff = api.nvim_get_option_value("scrolloff", { win = blank.win, scope = "local" })
+  s.content_scrolloff = api.nvim_get_option_value("scrolloff", { win = content.win, scope = "local" })
+  vim.wo[content.win].scrolloff = 0
+  vim.wo[blank.win].cursorbind = false
+  vim.wo[blank.win].scrollbind = false
+  vim.wo[blank.win].scrolloff = 0
+  s.unbound = blank
+end
+
 -- A wheel event over a long stretch of filler has no unique buffer line.
 -- Scroll the side with text by screen rows and show whatever part of the
 -- gap the other window can represent, keeping keyboard focus in place.
 local function scroll_gap(s, blank, content, step)
-  local height = api.nvim_win_get_height(blank.win)
+  local height = screen_rows.height(blank.win)
   if blank.max_gap < height or (s.unbound and s.unbound ~= blank) then
     return
   end
@@ -478,14 +464,7 @@ local function scroll_gap(s, blank, content, step)
     if not inside or last - first < height then
       return
     end
-    s.gap_cursorbind = vim.wo[blank.win].cursorbind
-    s.gap_scrolloff = api.nvim_get_option_value("scrolloff", { win = blank.win, scope = "local" })
-    s.content_scrolloff = api.nvim_get_option_value("scrolloff", { win = content.win, scope = "local" })
-    vim.wo[content.win].scrolloff = 0
-    vim.wo[blank.win].cursorbind = false
-    vim.wo[blank.win].scrollbind = false
-    vim.wo[blank.win].scrolloff = 0
-    s.unbound = blank
+    bind_gap(s, blank, content)
   end
   if inside then
     s.gap_anchor = row and row.line
@@ -551,7 +530,7 @@ local function refresh(s, full, source)
     end
     local other = s.unbound == s.panes[1] and s.panes[2] or s.panes[1]
     local top = view_top(other, api.nvim_win_call(other.win, fn.winsaveview))
-    local height = api.nvim_win_get_height(s.unbound.win)
+    local height = screen_rows.height(s.unbound.win)
     if rebuild then
       local anchor = s.unbound.by_line[s.gap_anchor]
       s.gap_end = anchor and anchor.top or (s.gap_anchor and 0 or s.height)
@@ -605,11 +584,199 @@ local function queue(s, full, source)
   end)
 end
 
+local function open_clicked_fold(s)
+  local mouse = fn.getmousepos()
+  local left, right = unpack(s.panes)
+  if mouse.line == 0 or (mouse.winid ~= left.win and mouse.winid ~= right.win) then
+    return
+  end
+  local clicked = mouse.winid == left.win and left or right
+  if clicked == s.unbound and s.gap_win then
+    return
+  end
+  local first = api.nvim_win_call(clicked.win, function()
+    return fn.foldclosed(mouse.line)
+  end)
+  if first < 1 or fn.screenpos(clicked.win, first, 1).row ~= mouse.screenrow then
+    return
+  end
+  refresh(s)
+  local fold = sessions[s.tab] == s and clicked.by_line[first]
+  if not fold then
+    return
+  end
+  local anchors = {}
+  for i, pane in ipairs(s.panes) do
+    anchors[i] = api.nvim_win_call(pane.win, function()
+      return { view = fn.winsaveview(), row = fn.winline(), vcol = fn.virtcol(".") }
+    end)
+  end
+  -- Address the folds by their shared diff row. Their buffer line numbers can differ.
+  for _, pane in ipairs(s.panes) do
+    local row = row_at(pane, fold.top)
+    if row and row.slot == fold.slot then
+      api.nvim_win_call(pane.win, function()
+        if fn.foldclosed(row.line) ~= -1 then
+          vim.cmd.foldopen({ range = { row.line } })
+        end
+      end)
+    end
+  end
+  align(s)
+  for i, pane in ipairs(s.panes) do
+    local anchor = anchors[i]
+    local height = api.nvim_win_text_height(pane.win, { end_row = anchor.view.lnum - 1, end_vcol = anchor.vcol }).all
+    -- Bind from the new top. Replaying the old scroll delta would move the other cursor.
+    local bound = vim.wo[pane.win].scrollbind
+    vim.wo[pane.win].scrollbind = false
+    set_view_top(pane, math.max(0, height - anchor.row), anchor.view)
+    vim.wo[pane.win].scrollbind = bound
+    -- Discard the pre-fold origin of this window's Snacks scroll animation.
+    local scroll = package.loaded["snacks.scroll"]
+    if scroll and scroll.enabled then
+      local enabled = vim.b[pane.buf].snacks_scroll
+      vim.b[pane.buf].snacks_scroll = false
+      pcall(scroll.check, pane.win)
+      vim.b[pane.buf].snacks_scroll = enabled
+    end
+  end
+  return true
+end
+
 function M.pair(win)
   local s = sessions[api.nvim_win_get_tabpage(win)]
   if s and (win == s.panes[1].win or win == s.panes[2].win) and same_buffer(s.panes[1]) and same_buffer(s.panes[2]) then
     return s.panes[1].win, s.panes[2].win
   end
+end
+
+local function has_diff_peer()
+  -- Neovim can keep 'diff' set in an ordinary tab after the comparison closes.
+  local buf = api.nvim_get_current_buf()
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    if vim.wo[win].diff and api.nvim_win_get_buf(win) ~= buf then
+      return true
+    end
+  end
+  return false
+end
+
+function M.map_hunks(buf, goto_hunk)
+  local function map(key, motion, direction, desc)
+    vim.keymap.set("n", key, function()
+      if vim.wo.diff and has_diff_peer() then
+        vim.cmd.normal({ vim.v.count1 .. motion, bang = true })
+      elseif goto_hunk then
+        goto_hunk(direction)
+      else
+        vim.cmd.normal({ vim.v.count1 .. key, bang = true })
+      end
+    end, { buffer = buf, desc = desc })
+  end
+  map("]h", "]c", "next", "Next Hunk")
+  map("[h", "[c", "prev", "Prev Hunk")
+end
+
+function M.new_tab()
+  -- Split the existing buffer so there is no listed placeholder when set_buffers replaces it.
+  vim.cmd("tab split")
+  if vim.wo.diff then
+    vim.cmd.diffoff()
+  end
+  local left = api.nvim_get_current_win()
+  vim.cmd("rightbelow vsplit")
+  return left, api.nvim_get_current_win()
+end
+
+-- Line positions and total height from the same layout that synchronizes the panes.
+function M.screen_rows(win)
+  local s = sessions[api.nvim_win_get_tabpage(win)]
+  if s then
+    for i, pane in ipairs(s.panes) do
+      if pane.win == win and s.height and same_buffer(pane) and pane.tick == api.nvim_buf_get_changedtick(pane.buf) then
+        local top = pane == s.unbound and s.gap_top or view_top(pane, api.nvim_win_call(win, fn.winsaveview))
+        -- A leading insertion can fill the window before the first wheel
+        -- or drag event creates the gap overlay.
+        local height = screen_rows.height(win)
+        if not s.unbound and pane.max_gap >= height and vim.wo[win].scrollbind then
+          local other = s.panes[3 - i]
+          if same_buffer(other) and vim.wo[other.win].scrollbind then
+            local peer = view_top(other, api.nvim_win_call(other.win, fn.winsaveview))
+            if peer then
+              local row = row_at(pane, peer)
+              if not row or row.top - peer >= height then
+                top = peer
+              end
+            end
+          end
+        end
+        return pane.by_line, s.height, top
+      end
+    end
+  end
+end
+
+-- A scrollbar drag runs with focus in the float, so native scrollbind
+-- only catches up on release. Place both panes at the same display row now.
+function M.scroll_to(win, top)
+  local left, right = M.pair(win)
+  if not left then
+    return
+  end
+  local s = sessions[api.nvim_win_get_tabpage(win)]
+  if not s.height then
+    return
+  end
+  for _, pane in ipairs(s.panes) do
+    if
+      pane.tick ~= api.nvim_buf_get_changedtick(pane.buf)
+      or not vim.wo[pane.win].diff
+      or (not vim.wo[pane.win].scrollbind and pane ~= s.unbound)
+    then
+      return
+    end
+  end
+
+  local blank, content, first, last, anchor
+  for index, pane in ipairs(s.panes) do
+    local row, prev = row_at(pane, top)
+    local start = prev and prev.top + prev.height or 0
+    local finish = row and row.top or s.height
+    if top >= start and top < finish and finish - start >= screen_rows.height(pane.win) then
+      blank, content = pane, s.panes[3 - index]
+      first, last, anchor = start, finish, row and row.line
+      break
+    end
+  end
+  if s.unbound and s.unbound ~= blank then
+    restore_bindings(s)
+  end
+  if blank then
+    if not s.unbound then
+      bind_gap(s, blank, content)
+    end
+    s.gap_start, s.gap_end, s.gap_anchor = first, last, anchor
+  end
+  for _, pane in ipairs(s.panes) do
+    if pane ~= blank then
+      local height = screen_rows.height(pane.win)
+      local middle = top + math.floor(height / 2)
+      local cursor, prev = row_at(pane, middle)
+      if not cursor or cursor.top >= top + height then
+        cursor = prev
+      end
+      if cursor then
+        local view = api.nvim_win_call(pane.win, function()
+          return screen_rows.cursor(cursor.line, math.min(middle - cursor.top, cursor.height - 1))
+        end)
+        set_view_top(pane, top, view)
+      end
+    end
+  end
+  if blank then
+    position_gap(s, blank, content, top)
+  end
+  return win == left and right or left
 end
 
 function M.detach(win)
@@ -687,7 +854,16 @@ function M.attach(old_win, new_win)
 
   local wheel_up, wheel_down = vim.keycode("<ScrollWheelUp>"), vim.keycode("<ScrollWheelDown>")
   local up, down = vim.keycode("<C-y>"), vim.keycode("<C-e>")
+  local click, drag, release = vim.keycode("<LeftMouse>"), vim.keycode("<LeftDrag>"), vim.keycode("<LeftRelease>")
+  local fold_press
   vim.on_key(function(key)
+    if key == click then
+      fold_press = api.nvim_get_current_tabpage() == tab and fn.mode() == "n" and open_clicked_fold(s)
+      return fold_press and "" or nil
+    elseif fold_press and (key == drag or key == release) then
+      fold_press = key == drag
+      return ""
+    end
     local wheel = key == wheel_up or key == wheel_down
     if not wheel and key ~= up and key ~= down then
       return

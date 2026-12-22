@@ -67,6 +67,12 @@ completed changes to GitHub.
 If the AI dry run reports existing regular files at those targets, reconcile
 them before deploying; Dotter does not replace them without `--force`.
 
+The `ai` profile links the [remove-ai-marks skill](home/.agents/skills/remove-ai-marks/SKILL.md)
+into `~/.agents/skills` for Codex. Before using it, run `make serve` in the
+[watermarks-remover checkout](https://github.com/guillaumemeyer/watermarks-remover)
+or set `WATERMARKS_SERVICE_URL` to an existing service. The default address is
+`http://127.0.0.1:8765`.
+
 The `ai` profile also deploys `code-diagram` into `~/.codex/skills`. Its default
 branch generates an interactive offline HTML/Mermaid diagram from inspected code,
 with a contextual source panel, verified code links, guided paths and SVG/PNG
@@ -202,6 +208,20 @@ sessions and run without Zellij's menu bar icon and desktop notifications.
 `Fn+Shift+Q` opens a standalone window attached to the oldest running Zellij
 session. If none are running, use `Fn+Q` to start one. The modifier rotation
 maps physical Left Option to Fn and physical Fn to Ctrl.
+
+After a reboot, the `com.lorut0.zellij-restore` LaunchAgent opens one standalone
+window per previously attached local session. It runs independently of the macOS
+reopen-windows checkbox. Arrange the windows across Spaces manually. Press Enter
+in a restored command pane to run its command again.
+
+The agent polls every 20 seconds and stores session names in
+`~/Library/Application Support/zellij-restore/windows.json`. It waits at least
+45 seconds before forgetting a disconnected session so that logout can finish.
+A window closed just before restarting may therefore reopen. Zellij saves the
+layout and available scrollback every 10 seconds in its cache, which can include
+sensitive terminal output. Existing session servers need a restart for these
+settings to take effect. For manual recovery, use `zellij list-sessions` and
+`zellij terminal --standalone 'session name'`.
 
 The `mac` profile also builds a small local URL handler in `~/Applications`
 and registers it for `ssh://` links. It opens each link as `ssh` in a new

@@ -10,6 +10,7 @@ local tmp = fn.tempname()
 fn.mkdir(tmp, "p")
 tmp = vim.uv.fs_realpath(tmp)
 vim.env.XDG_DATA_HOME = tmp .. "/data"
+vim.env.XDG_STATE_HOME = tmp .. "/state"
 local function git(cwd, ...)
   local result = vim.system({ "git", ... }, { cwd = cwd, text = true }):wait()
   assert(result.code == 0, result.stderr)
@@ -50,7 +51,7 @@ local function run()
   local workspace = require("config.workspace")
   workspace.setup()
   vim.cmd.cd(fn.fnameescape(scope))
-  vim.cmd.WorkspaceAdd(fn.fnameescape(other))
+  vim.cmd.WAdd(fn.fnameescape(other))
   local picker = workspace.explore()
   local function rows()
     assert(
@@ -114,6 +115,9 @@ local function run()
     end
     assert(vim.deep_equal(lines(left), content), "wrong baseline for " .. file)
     assert(vim.deep_equal(lines(right), missing and { "" } or fn.readfile(file)), "wrong working copy for " .. file)
+    for _, buf in ipairs(fn.getbufinfo({ buflisted = 1 })) do
+      assert(buf.name ~= "", "opening the explorer diff added an unnamed buffer")
+    end
     assert(vim.t.changes_position.workspace and vim.t.changes_position.file == file)
     if view then
       vim.cmd.DiffviewClose()

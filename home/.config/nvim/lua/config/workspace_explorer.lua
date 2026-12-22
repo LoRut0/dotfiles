@@ -167,7 +167,7 @@ function M.options(workspace)
         if vim.iter(workspace.folders):any(function(root)
           return root.path == candidate.file
         end) then
-          vim.notify("Use :WorkspaceRemove to remove a folder from the workspace", vim.log.levels.WARN)
+          vim.notify("Use :WRemove to remove a folder from the workspace", vim.log.levels.WARN)
           return
         end
       end

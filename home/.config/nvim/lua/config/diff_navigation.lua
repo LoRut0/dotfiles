@@ -52,6 +52,14 @@ local function snapshot(s)
   return frame
 end
 
+local function restore_view(view)
+  -- winrestview clamps the viewport to the fold header if the target is hidden.
+  while vim.fn.foldclosed(view.lnum) ~= -1 do
+    vim.cmd.foldopen({ range = { view.lnum } })
+  end
+  vim.fn.winrestview(view)
+end
+
 local map
 local function show(s, frame)
   s.paths, s.independent = frame.paths, frame.independent
@@ -59,7 +67,7 @@ local function show(s, frame)
   for i, win in ipairs(s.wins) do
     api.nvim_win_call(win, function()
       vim.wo.cursorbind = not frame.independent
-      vim.fn.winrestview(frame.views[i])
+      restore_view(frame.views[i])
     end)
     map(frame.buffers[i])
   end
@@ -89,7 +97,7 @@ local function move(delta)
         local f = parent.return_frame
         for i, win in ipairs(parent.wins) do
           api.nvim_win_call(win, function()
-            vim.fn.winrestview(f.views[i])
+            restore_view(f.views[i])
           end)
         end
         api.nvim_set_current_win(parent.wins[f.focus])
@@ -266,12 +274,10 @@ local function begin_jump(s, src, departure)
         s = sessions[parent.child]
         s.history, s.pos = {}, 0
       else
-        vim.cmd.tabnew()
+        local left, right = require("config.diff_view").new_tab()
         vim.t.changes_position = position
-        local left = api.nvim_get_current_win()
-        vim.cmd("rightbelow vnew")
         s = {
-          wins = { left, api.nvim_get_current_win() },
+          wins = { left, right },
           root = s.root,
           scope = s.scope,
           vcs = s.vcs,
@@ -310,11 +316,6 @@ local function begin_jump(s, src, departure)
     s.pos = s.pos + 1
     s.history[s.pos] = f
     show(s, f)
-    for _, win in ipairs(s.wins) do
-      api.nvim_win_call(win, function()
-        vim.cmd("normal! zv")
-      end)
-    end
   end
   return valid, finish
 end
@@ -412,14 +413,21 @@ end
 
 function M.configure_picker(opts)
   local s = get_session()
-  if not s then
+  local is_definition = opts.source == "lsp_definitions"
+  if not s and not is_definition then
     return
   end
-  -- A preview of an open buffer inherits its window-local diff options.
-  -- Centering a result there must never scroll the actual comparison.
+  -- A buffer shown in a diff can pass its window options to the preview
+  -- even when the picker was opened in an ordinary editor tab.
   for _, name in ipairs({ "input", "list", "preview" }) do
     local win = opts.win[name]
     win.wo = vim.tbl_extend("force", win.wo or {}, { diff = false, scrollbind = false, cursorbind = false })
+  end
+  if is_definition then
+    opts.win.preview.wo.foldenable = false
+  end
+  if not s then
+    return
   end
   local confirm = opts.actions and opts.actions.confirm
   if (confirm and confirm ~= "jump" and confirm ~= "edit") or not opts.jump.close then
@@ -524,11 +532,7 @@ api.nvim_create_autocmd("BufEnter", {
   end,
 })
 
-local function jump()
-  local s = get_session()
-  if not s then
-    return vim.cmd("normal! gd")
-  end
+local function jump(s)
   local src = api.nvim_get_current_win() == s.wins[1] and 1 or 2
   local peer = 3 - src
   local valid, visit = begin_jump(s, src)
@@ -889,11 +893,32 @@ local function jump()
   end)
 end
 
-function M.definition()
-  if get_session() then
-    return jump()
+local function update_scroll_target()
+  -- An in-flight scroll can otherwise put the cursor back at the call site.
+  local scroll = package.loaded["snacks.scroll"]
+  if scroll and scroll.enabled then
+    scroll.check(api.nvim_get_current_win())
   end
-  return Snacks.picker.lsp_definitions()
+end
+
+function M.definition()
+  local s = get_session()
+  if s then
+    return jump(s)
+  end
+  if #vim.lsp.get_clients({ bufnr = 0, method = "textDocument/definition" }) == 0 then
+    -- Neovim skips 'foldopen' when gd runs inside a mapping.
+    vim.cmd("normal! gdzv")
+    return update_scroll_target()
+  end
+  return Snacks.picker.lsp_definitions({
+    confirm = function(picker, item, action)
+      picker:norm(function()
+        Snacks.picker.actions.jump(picker, item, action)
+        update_scroll_target()
+      end)
+    end,
+  })
 end
 
 local function revision_references()
@@ -950,8 +975,9 @@ map = function(buf)
     return
   end
   local function dispatch()
-    if get_session() then
-      return jump()
+    local s = get_session()
+    if s then
+      return jump(s)
     end
     local fallback = original
     if not fallback then
@@ -963,7 +989,7 @@ map = function(buf)
       end
     end
     if not fallback then
-      return vim.cmd("normal! gd")
+      return M.definition()
     end
     if fallback.callback then
       return fallback.callback()

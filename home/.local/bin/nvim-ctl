@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+config="${XDG_CONFIG_HOME:-$HOME/.config}/${NVIM_APPNAME:-nvim}"
+exec nvim -u NONE -i NONE -n -l "$config/control.lua" "$@"

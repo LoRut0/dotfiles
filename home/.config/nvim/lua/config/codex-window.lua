@@ -2,6 +2,7 @@ local M = {}
 local api = vim.api
 local ctrl_w = vim.keycode("<C-w>")
 local esc = vim.keycode("<Esc>")
+local mode_labels = { NORMAL = "Normal", INSERT = "Insert", REPLACE = "Replace" }
 
 local function footer_mode(buf)
   -- Codex draws the footer below the prompt and can leave blank rows below it.
@@ -29,7 +30,9 @@ local function footer_mode(buf)
       end
       -- The indicator is a complete footer field, optionally followed by a warning.
       for field in (row .. " · "):gmatch("(.-) · ") do
-        local mode = field:match("^%s*Vim: (%a+)$") or field:match("  +Vim: (%a+)$")
+        -- Newer Codex versions show NORMAL instead of Vim: Normal.
+        local label = field:match("^%s*(%u+)$") or field:match("  +(%u+)$")
+        local mode = mode_labels[label] or field:match("^%s*Vim: (%a+)$") or field:match("  +Vim: (%a+)$")
         if mode then
           return mode
         end
@@ -39,7 +42,7 @@ local function footer_mode(buf)
   end
 end
 
-function M.attach(buf, passthrough)
+function M.attach(buf, passthrough, on_input)
   -- Shadow the global terminal-mode exit mapping so the composer receives Esc.
   vim.keymap.set("t", "<Esc>", "<Esc>", { buffer = buf, nowait = true, desc = "Send Escape to Codex" })
   local tick, last_key, input_time
@@ -49,6 +52,7 @@ function M.attach(buf, passthrough)
       tick = api.nvim_buf_get_changedtick(buf)
       last_key = typed
       input_time = vim.uv.hrtime()
+      on_input(typed)
     end
   end, ns)
   api.nvim_create_autocmd("BufWipeout", {

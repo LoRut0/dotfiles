@@ -143,7 +143,100 @@ local ok, err = xpcall(function()
     assert(rpc("nvim_get_option_value", "scrollbind", { win = panes[1] }))
     assert(rpc("nvim_get_option_value", "scrolloff", { win = panes[1] }) == 4)
   end
+
+  rpc("nvim_ui_attach", 114, 34, { rgb = true })
+  rpc(
+    "nvim_exec_lua",
+    [[
+    local left, right = ...
+    local api, fn = vim.api, vim.fn
+    local a, b = {}, {}
+    for i = 1, 200 do
+      a[i] = ("line %03d context"):format(i)
+      b[#b + 1] = (i == 5 or (i >= 116 and i <= 132) or i == 198) and ("replacement " .. i) or a[i]
+      if i == 5 then vim.list_extend(b, { "insert a", "insert b" }) end
+    end
+    a[108] = ("nearby wrapped common line "):rep(21)
+    b[110] = a[108]
+    a[118], b[120] = ("left wrap "):rep(13), ("right wrap "):rep(13)
+    api.nvim_buf_set_lines(api.nvim_win_get_buf(left), 0, -1, false, a)
+    api.nvim_buf_set_lines(api.nvim_win_get_buf(right), 0, -1, false, b)
+    vim.o.mousetime = 0
+    vim.o.diffopt = "internal,filler,context:4"
+    api.nvim_win_set_width(left, 36)
+    vim.cmd("windo setlocal foldenable foldcolumn=1 number")
+    vim.cmd.diffupdate()
+
+    function fold_click_state(probe)
+      local result = { focus = api.nvim_get_current_win(), cursors = {}, folds = {}, bars = {} }
+      for i, win in ipairs({ left, right }) do
+        local cursor = api.nvim_win_get_cursor(win)
+        local pos = fn.screenpos(win, cursor[1], cursor[2] + 1)
+        result.cursors[i] = { cursor[1], cursor[2], pos.row, pos.col }
+        local first = api.nvim_win_call(win, function() return fn.foldclosed(probe) end)
+        result.folds[i] = first
+        result.bars[i] = first > 0 and fn.screenpos(win, first, 1).row or 0
+      end
+      return result
+    end
+  ]],
+    panes
+  )
+  local function click(row, col)
+    for _, action in ipairs({ "press", "release" }) do
+      rpc("nvim_input_mouse", "left", action, "", 0, row - 1, col - 1)
+    end
+  end
+  local function fold_state(probe)
+    return rpc("nvim_exec_lua", "return fold_click_state(...)", { probe })
+  end
+  for _, case in ipairs({
+    { focus = 1, hover = 1, probe = 50 },
+    { focus = 2, hover = 1, probe = 50, gutter = true },
+    { focus = 1, hover = 2, probe = 155 },
+  }) do
+    local focused, hovered = panes[case.focus], panes[case.hover]
+    local line = (case.probe == 50 and 118 or 130) + 2 * (case.focus - 1)
+    rpc(
+      "nvim_exec_lua",
+      [[
+      local win, line, col = ...
+      vim.cmd("windo normal! zM")
+      vim.api.nvim_set_current_win(win)
+      vim.api.nvim_win_set_cursor(win, { line, col })
+      vim.cmd("normal! zz")
+      vim.cmd.normal({ bang = true, args = { "3" .. vim.keycode("<C-e>") } })
+    ]],
+      { focused, line, case.probe == 50 and 71 or 7 }
+    )
+    vim.wait(40)
+    local before = fold_state(case.probe)
+    assert(before.folds[1] > 0 and before.folds[2] == before.folds[1] + 2)
+    assert(before.bars[case.hover] > 0, "fold bar must be on screen")
+    local col = rpc("nvim_win_get_position", hovered)[2] + (case.gutter and 1 or 21)
+    click(before.bars[case.hover], col)
+    assert(
+      vim.wait(500, function()
+        return vim.deep_equal(fold_state(case.probe).folds, { -1, -1 })
+      end, 5),
+      "click must open the corresponding fold in both revisions"
+    )
+    vim.wait(40) -- Allow native scrollbind to process the new top lines.
+    local after = fold_state(case.probe)
+    assert(after.focus == focused, "opening a fold changed keyboard focus")
+    assert(vim.deep_equal(after.cursors, before.cursors), "opening a fold moved a cursor or its screen position")
+    assert(fold_state(case.probe == 50 and 155 or 50).folds[1] > 0, "an unrelated fold opened")
+  end
+  local code = rpc("nvim_exec_lua", "return vim.fn.screenpos(...)", { panes[2], 133, 3 })
+  assert(code.row > 0)
+  click(code.row, code.col)
+  assert(
+    vim.wait(500, function()
+      return rpc("nvim_get_current_win") == panes[2] and rpc("nvim_win_get_cursor", panes[2])[1] == 133
+    end, 5),
+    "clicking ordinary diff text should still place the cursor"
+  )
 end, debug.traceback)
 fn.jobstop(child)
 assert(ok, err)
-print("Wheel scrolling over either diff pane keeps both panes aligned")
+print("Wheel scrolling and clicking fold bars keep both diff panes aligned")

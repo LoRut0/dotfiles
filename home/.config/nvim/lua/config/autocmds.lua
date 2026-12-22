@@ -69,3 +69,7 @@ if not vim.g.vscode then
     end,
   })
 end
+
+if not vim.g.vscode and #vim.api.nvim_list_uis() > 0 then
+  require("config.control").register()
+end

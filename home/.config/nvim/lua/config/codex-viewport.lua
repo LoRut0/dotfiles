@@ -49,7 +49,8 @@ local function place(s, name, buf, row, height)
     win = api.nvim_open_win(buf, false, cfg)
     cfg.style = nil
     s[name] = win
-    local wo = vim.wo[win]
+    -- Keep the float's styling local to its buffer so :tabnew inherits the editor defaults.
+    local wo = vim.wo[win][0]
     wo.winbar, wo.statuscolumn, wo.signcolumn, wo.foldcolumn = "", "", "no", "0"
     wo.number, wo.relativenumber, wo.wrap, wo.smoothscroll = false, false, true, true
     wo.linebreak, wo.breakindent, wo.showbreak, wo.scrolloff = prompt, false, "", 0
@@ -398,6 +399,18 @@ local function scroll(s, delta)
   M.refresh(s)
 end
 
+-- Flash keeps f/F/t/T active across redraws. When /resume or /fork clears
+-- scrollback, its saved row can disappear before the next CursorMoved event.
+local function dismiss_stale_motion(buf, first)
+  local char = package.loaded["flash.plugins.char"]
+  local state = char and char.state
+  if state and state.visible and valid(state.win) and api.nvim_win_get_buf(state.win) == buf then
+    if state.pos and first < state.pos[1] then
+      state:hide()
+    end
+  end
+end
+
 function M.attach(s)
   s.suspended = true
   s.namespace = api.nvim_create_namespace("codex-viewport-" .. s.buf)
@@ -431,9 +444,12 @@ function M.attach(s)
   })
   for _, buf in ipairs({ s.chat, s.buf }) do
     api.nvim_buf_attach(buf, false, {
-      on_lines = function()
+      on_lines = function(_, _, _, first, old_last, new_last)
         if not api.nvim_buf_is_valid(s.chat) then
           return true
+        end
+        if new_last < old_last then
+          dismiss_stale_motion(buf, first)
         end
         if buf == s.buf then
           s.anchor, s.scroll_steps = nil, nil

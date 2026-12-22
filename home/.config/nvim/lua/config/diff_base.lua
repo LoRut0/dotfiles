@@ -12,7 +12,7 @@ function M.apply_git(buf, base)
 	end)
 end
 
-local function set(vcs, root, base)
+local function set(vcs, root, base, silent)
 	bases[root] = base
 	if vcs == "arc" then
 		vim.api.nvim_exec_autocmds("User", { pattern = "ArcDiffBaseChanged", data = { root = root } })
@@ -34,6 +34,11 @@ local function set(vcs, root, base)
 		picker.list:set_target()
 		picker:find()
 	end
+	if silent then
+		vim.cmd.redrawstatus()
+		return
+	end
+	require("config.workspace").base_changed(root, base)
 	for _, picker in ipairs(Snacks.picker.get()) do
 		if picker.opts.changes_scopes then
 			picker:action("refresh_changes")
@@ -51,6 +56,59 @@ end
 local function checkout()
 	local vcs, scope = require("config.source-control").context()
 	return vcs, vcs == "arc" and require("config.arcadia").find_root(scope) or scope
+end
+
+function M.verify(vcs, root, hash)
+	assert(hash:match("^%x+$") and (#hash == 40 or #hash == 64), "Expected a full revision hash")
+	local cmd = vcs == "git" and { "git", "rev-parse", "--verify", hash .. "^{commit}" }
+		or { "arc", "rev-parse", hash }
+	local result = vim.system(cmd, { cwd = root, text = true }):wait(3000)
+	assert(result.code == 0 and vim.trim(result.stdout) == hash, "Cannot resolve " .. hash)
+end
+
+function M.restore(vcs, root, base)
+	requests[root] = nil
+	if bases[root] or base then set(vcs, root, base, true) end
+end
+
+-- Run inside the changes finder, before reading paths or computing fingerprints.
+function M.refresh(vcs, root, base)
+	if not (base and base.target) then return true end
+	local task = require("snacks.picker.util.async").running()
+	local result
+	vim.system({ vcs, "merge-base", base.target, "HEAD" }, { cwd = root, text = true, timeout = 15000 }, function(res)
+		result = res
+		task:resume()
+	end)
+	task:suspend()
+	if bases[root] ~= base then return false end
+	local hash = vim.trim(result.stdout or "")
+	if result.code ~= 0 or not hash:match("^%x+$") or (#hash ~= 40 and #hash ~= 64) then
+		vim.schedule(function() vim.notify("Cannot refresh merge base in " .. root, vim.log.levels.WARN) end)
+		return false
+	end
+	if hash ~= base.hash then
+		task:schedule(function()
+			if bases[root] ~= base then return end
+			base.hash = hash
+			set(vcs, root, base, true)
+			require("config.workspace").base_changed(root, base)
+		end)
+	end
+	return bases[root] == base
+end
+
+-- A pinned review uses the exact diff-set base, even for stacked branches.
+function M.pin(cwd, hash)
+	local scope = assert(require("config.review_changes").scope(cwd), "No Git or Arc checkout")
+	local base
+	if hash then
+		M.verify(scope.vcs, scope.root, hash)
+		base = { hash = hash, label = hash:sub(1, 8) }
+	end
+	requests[scope.root] = nil
+	set(scope.vcs, scope.root, base)
+	return { root = scope.root, hash = hash }
 end
 
 function M.enabled()
@@ -94,6 +152,62 @@ local function pick_commit(vcs, root, target, token, resolve)
 	end))
 end
 
+-- A worktree can have a local trunk older than the branch point. In that
+-- case merge-base succeeds but includes unrelated trunk changes in every diff.
+local function check_arc_trunk(root, token, ready)
+	local function describe(ref, callback)
+		vim.system(
+			{ "arc", "describe", "--svn", "--first-parent", ref },
+			{ cwd = root, text = true, timeout = 15000 },
+			vim.schedule_wrap(function(result)
+				if requests[root] ~= token then return end
+				-- A branch tip looks like r22777816-6-y<hash>, trunk like r22780994.
+				local revision = tonumber((result.stdout or ""):match("^r(%d+)"))
+				if result.code ~= 0 or not revision then
+					return vim.notify(
+						"Could not check the Arc revision of " .. ref .. "\n" .. vim.trim(result.stderr or ""),
+						vim.log.levels.ERROR
+					)
+				end
+				callback(revision)
+			end)
+		)
+	end
+
+	local function offer_update(recheck)
+		local cmd = { "arc", "pull", "--ff-only", "trunk" }
+		vim.ui.select({ "Cancel", "Run " .. table.concat(cmd, " ") }, {
+			prompt = "Update trunk in " .. vim.fs.basename(root) .. "?",
+		}, function(_, choice)
+			if choice ~= 2 or requests[root] ~= token then return end
+			vim.system(cmd, { cwd = root, text = true }, vim.schedule_wrap(function(result)
+				if requests[root] ~= token then return end
+				if result.code ~= 0 then
+					return vim.notify("Could not update trunk\n" .. vim.trim(result.stderr or ""), vim.log.levels.ERROR)
+				end
+				recheck(true)
+			end))
+		end)
+	end
+
+	local function check(updated)
+		describe("HEAD", function(branch)
+			describe("trunk", function(trunk)
+				if trunk >= branch then
+					return ready()
+				end
+				vim.notify(
+					("Local trunk (r%d) is older than the branch point (r%d). Update trunk before comparing.")
+						:format(trunk, branch),
+					vim.log.levels.WARN
+				)
+				if not updated then offer_update(check) end
+			end)
+		end)
+	end
+	check(false)
+end
+
 function M.select(custom)
 	local vcs, root = checkout()
 	if not vcs then
@@ -131,7 +245,7 @@ function M.select(custom)
 						vim.log.levels.ERROR
 					)
 				end
-				set(vcs, root, { hash = hash, label = ref == hash and hash:sub(1, 8) or ref })
+				set(vcs, root, { hash = hash, target = not custom and ref or nil, label = ref == hash and hash:sub(1, 8) or ref })
 			end)
 		)
 	end
@@ -139,6 +253,8 @@ function M.select(custom)
 	local target = vcs == "arc" and "trunk" or require("config.source-control").git_base(root)
 	if custom then
 		pick_commit(vcs, root, target, token, resolve)
+	elseif vcs == "arc" then
+		check_arc_trunk(root, token, function() resolve(target) end)
 	else
 		if not target then
 			return vim.notify(

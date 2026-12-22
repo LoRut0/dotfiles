@@ -124,6 +124,23 @@ local ok, err = xpcall(function()
     fn.feedkeys(vim.keycode(s), "xt")
     settle()
   end
+  local diff = require("config.diff_view")
+  local vcs_jumps = {}
+  diff.map_hunks()
+  diff.map_hunks(working, function(direction)
+    vcs_jumps[#vcs_jumps + 1] = { direction, vim.v.count1 }
+  end)
+  for _, win in ipairs({ left, right }) do
+    api.nvim_set_current_win(win)
+    for _, motion in ipairs({ "gg]c", "gg2]c", "G[c", "G2[c" }) do
+      keys(motion)
+      local expected = api.nvim_win_get_cursor(win)
+      assert(expected[1] > 1 and expected[1] <= 8, "native motion reached a change")
+      keys((motion:gsub("c$", "h")))
+      equal(api.nvim_win_get_cursor(win), expected, "diff hunk shortcut for " .. motion)
+    end
+  end
+  equal(vcs_jumps, {}, "both panes navigate the open comparison")
   keys("6Gzt")
   keys("<C-e>")
   assert(api.nvim_win_call(right, fn.winsaveview).skipcol > 0, "new pane starts inside a wrap")
@@ -175,6 +192,10 @@ local ok, err = xpcall(function()
   equal(api.nvim_win_text_height(left, after).fill, 0, "leaving diff mode removes padding")
   vim.cmd.tabclose()
   settle()
+  keys("2]h")
+  vim.cmd.diffthis() -- An ordinary tab can retain 'diff' on its own.
+  keys("[h")
+  equal(vcs_jumps, { { "next", 2 }, { "prev", 1 } }, "shared working buffer uses VCS hunks outside diff")
   equal(api.nvim_win_text_height(ordinary, after).fill, 0, "closing the diff removes padding")
 end, debug.traceback)
 fn.delete(path)

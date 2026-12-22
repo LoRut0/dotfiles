@@ -66,10 +66,6 @@ function M.context()
   end
 end
 
-local function lines(output)
-  return vim.split(output, "\n", { plain = true, trimempty = true })
-end
-
 local function arc_items(scope, branch, ctx)
   local args = branch and { "diff", "-B", "--name-status", "--relative=." } or { "status", "--short", "-u", "all", "." }
   local read = require("snacks.picker.source.proc").proc({ cmd = "arc", args = args, cwd = scope }, ctx)
@@ -95,77 +91,18 @@ local function arc_items(scope, branch, ctx)
   end
 end
 
-local function changes_preview(ctx, scope, branch, vcs)
-  vcs = vcs or "arc"
-  local item = ctx.item
-  if item.status == "??" then
-    return Snacks.picker.preview.file(ctx)
+local function changes_preview(ctx, vcs, ref)
+  if ref == "-B" then
+    return Snacks.picker.preview.cmd(
+      { "arc", "diff", "--no-color", "--relative=.", "-B", "--", "./" .. ctx.item.path },
+      ctx,
+      { ft = "diff" }
+    )
   end
-  local commands = {}
-  if branch then
-    commands[#commands + 1] = { cmd = { "arc", "diff", "-B", "--no-color", "--relative=.", "--", item.path } }
-  else
-    if item.status:sub(2, 2) ~= " " then
-      commands[#commands + 1] = {
-        title = "Unstaged changes",
-        cmd = {
-          vcs,
-          "diff",
-          "--no-color",
-          vcs == "git" and "--relative" or "--relative=.",
-          "--",
-          "./" .. item.path,
-        },
-      }
-    end
-    if item.status:sub(1, 1) ~= " " then
-      commands[#commands + 1] = {
-        title = "Staged changes",
-        cmd = {
-          vcs,
-          "diff",
-          "--cached",
-          "--no-color",
-          vcs == "git" and "--relative" or "--relative=.",
-          "--",
-          "./" .. item.path,
-        },
-      }
-    end
-  end
-  local results, remaining = {}, #commands
-  ctx.preview:reset()
-  ctx.preview:set_lines({ "Loading diff…" })
-  for index, command in ipairs(commands) do
-    vim.system(command.cmd, { cwd = scope, text = true }, function(result)
-      results[index] = result
-      remaining = remaining - 1
-      if remaining ~= 0 then
-        return
-      end
-      vim.schedule(function()
-        if not ctx.preview.win:valid() or ctx.preview.item ~= item then
-          return
-        end
-        local output = {}
-        for i, part in ipairs(results) do
-          if part.code ~= 0 then
-            output[#output + 1] = vim.trim(part.stderr or "arc diff failed")
-          elseif part.stdout and part.stdout ~= "" then
-            if commands[i].title then
-              output[#output + 1] = commands[i].title
-            end
-            vim.list_extend(output, lines(part.stdout))
-          end
-        end
-        ctx.preview:set_lines(#output > 0 and output or { "No text diff for this file" })
-        ctx.preview:highlight({ ft = "diff" })
-      end)
-    end)
-  end
+  require("config.changes_preview").show(ctx, vcs, ref)
 end
 
-local function open_file(picker, item)
+local function open_file(picker, item, line)
   if not item then
     return
   end
@@ -173,10 +110,18 @@ local function open_file(picker, item)
     return Snacks.notify.warn("File is absent from the working tree: " .. item.path)
   end
   picker:close()
+  local file = vim.fn.fnameescape(item.file)
   if vim.wo.diff or (package.loaded["diffview.lib"] and require("diffview.lib").get_current_view()) then
-    vim.cmd.tabnew()
+    vim.cmd.tabedit(file)
+    if vim.wo.diff then
+      vim.cmd.diffoff()
+    end
+  else
+    vim.cmd.edit(file)
   end
-  vim.cmd.edit(vim.fn.fnameescape(item.file))
+  if line then
+    vim.api.nvim_win_set_cursor(0, { math.min(line, vim.api.nvim_buf_line_count(0)), 0 })
+  end
 end
 
 local function changes_position(picker, item)
@@ -252,10 +197,7 @@ local function open_file_diff(picker, item, scope, revision)
     local diff_view = require("config.diff_view")
     local left_win, right_win = diff_view.pair(vim.api.nvim_get_current_win())
     if not left_win or (package.loaded["diffview.lib"] and require("diffview.lib").get_current_view()) then
-      vim.cmd.tabnew()
-      left_win = vim.api.nvim_get_current_win()
-      vim.cmd("rightbelow vsplit")
-      right_win = vim.api.nvim_get_current_win()
+      left_win, right_win = diff_view.new_tab()
     end
     vim.t.changes_position = position
     local left_buf = vim.api.nvim_create_buf(false, true)
@@ -325,7 +267,7 @@ local function open_arc(scope, branch, pattern)
       return arc_items(scope, branch, ctx)
     end,
     preview = function(ctx)
-      changes_preview(ctx, scope, branch)
+      return changes_preview(ctx, "arc", branch and "-B" or nil)
     end,
     open_diff = not branch and open_file_diff or nil,
     confirm = open_file,
@@ -373,15 +315,20 @@ local function open_review(vcs, scope, root, base, pattern)
     title = "Changes against " .. base.label,
     cwd = scope,
     finder = function(_, ctx)
-      return changes.finder(vcs, root, scope, base, true, ctx)
+      return function(cb)
+        if require("config.diff_base").refresh(vcs, root, base) then
+          ctx.picker.opts.review_base = base.hash
+          changes.finder(vcs, root, scope, base, true, ctx)(function(item)
+            item.base = base
+            cb(item)
+          end)
+        else
+          ctx.picker.changes_review.incomplete = true
+        end
+      end
     end,
     preview = function(ctx)
-      local item = ctx.item
-      if item.status == "??" then
-        return Snacks.picker.preview.file(ctx)
-      end
-      local cmd = { vcs, "diff", "--no-color", base.hash, "--", "./" .. item.path }
-      return Snacks.picker.preview.cmd(cmd, ctx, { cwd = scope, ft = "diff" })
+      return changes_preview(ctx, vcs, base.hash)
     end,
     confirm = open_file,
     open_diff = function(picker, item)
@@ -461,7 +408,7 @@ function M.explorer_diff(picker, item)
   end)
 end
 
-local function open_changes(folders, pattern, git_root)
+function M.open_workspace(folders, pattern, git_root)
   local scopes = {}
   for _, folder in ipairs(folders) do
     local cwd = folder.path
@@ -477,6 +424,7 @@ local function open_changes(folders, pattern, git_root)
     return Snacks.notify.warn("No Git or Arc folders in this workspace")
   end
   return changes_picker.open({
+    workspace_key = not git_root and require("config.workspace").key() or nil,
     title = git_root and "Git working changes" or "Workspace changes",
     review_root = git_root,
     review_vcs = git_root and "git",
@@ -485,7 +433,7 @@ local function open_changes(folders, pattern, git_root)
     changes_scopes = not git_root and scopes or nil,
     finder = function(_, ctx)
       return function(cb)
-        local seen = {}
+        local seen, valid = {}, {}
         for _, scope in ipairs(scopes) do
           if ctx.picker.closed then
             return
@@ -501,20 +449,20 @@ local function open_changes(folders, pattern, git_root)
             item.text = git_root and path or scope.name .. "/" .. path
             cb(item)
           end
-          changes.finder(scope.vcs, scope.root, scope.cwd, base, true, ctx)(add)
+          if valid[scope.root] == nil then
+            valid[scope.root] = require("config.diff_base").refresh(scope.vcs, scope.root, base)
+          end
+          if valid[scope.root] then
+            changes.finder(scope.vcs, scope.root, scope.cwd, base, true, ctx)(add)
+          else
+            ctx.picker.changes_review.incomplete = true
+          end
         end
       end
     end,
     preview = function(ctx)
       local item = ctx.item
-      if item.base and item.status ~= "??" then
-        return Snacks.picker.preview.cmd(
-          { item.scope.vcs, "diff", "--no-color", item.base.hash, "--", "./" .. item.path },
-          ctx,
-          { ft = "diff" }
-        )
-      end
-      return changes_preview(ctx, item.cwd, false, item.scope.vcs)
+      return changes_preview(ctx, item.scope.vcs, item.base and item.base.hash)
     end,
     confirm = open_file,
     open_diff = open_change_diff,
@@ -526,7 +474,7 @@ local function return_to_changes(position)
   if position.workspace then
     local folders = require("config.workspace").folders()
     if folders then
-      picker = open_changes(folders, position.pattern)
+      picker = M.open_workspace(folders, position.pattern)
     end
   else
     picker = M.open_at(false, position.vcs, position.scope, position.pattern)
@@ -570,7 +518,7 @@ function M.open(branch)
   if not branch then
     local folders = require("config.workspace").folders()
     if folders then
-      return open_changes(folders)
+      return M.open_workspace(folders)
     end
   end
   return M.open_at(branch, M.context())
@@ -593,7 +541,7 @@ function M.open_at(branch, vcs, scope, pattern)
       end
       return vim.cmd({ cmd = "DiffviewOpen", args = { base .. "...HEAD" } })
     end
-    return open_changes({ { path = scope } }, pattern, scope)
+    return M.open_workspace({ { path = scope } }, pattern, scope)
   end
   Snacks.notify.warn("Open a file in an Arcadia or Git checkout")
 end

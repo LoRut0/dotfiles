@@ -27,6 +27,7 @@ local ok, err = xpcall(function()
     vim.o.timeoutlen = 150
     local draft = require("config.codex-draft")
     vim.keymap.set({ "n", "i", "x" }, "<leader>ai", draft.focus_input)
+    _G.editor = api.nvim_get_current_win()
     vim.cmd.vnew()
     local term = {
       win = api.nvim_get_current_win(),
@@ -46,16 +47,25 @@ local ok, err = xpcall(function()
       if id == 0 and data == string.char(5) then return end
       return chan_send(id, data)
     end
-    _G.paint = function(mode)
-      api.nvim_chan_send(channel, "\27[2J\27[5;1H  Vim: " .. mode .. "\27[2;1H")
+    _G.paint = function(footer)
+      api.nvim_chan_send(channel, "\27[2J\27[5;1H  " .. footer .. "\27[2;1H")
     end
-    paint("Insert")
+    paint("? for shortcuts   INSERT · ⚠ warning")
     local h = api.nvim_win_get_height(term.win)
     term.screen = { pending = "", frame = {
       width = api.nvim_win_get_width(term.win), height = h, first = h - 3, last = h - 2,
     } }
     draft.attach(term)
     term.on_frame(term.screen.frame)
+    _G.repaint = function(kind)
+      local band
+      if kind ~= "dialog" then
+        band = { width = api.nvim_win_get_width(term.win), height = h, first = h - 4, last = h - 2,
+          empty = kind == "empty" }
+      end
+      term.screen.frame = band
+      term.on_frame(band)
+    end
     vim.defer_fn(function() draft.toggle_controls() end, 50)
   ]],
     root
@@ -76,14 +86,17 @@ local ok, err = xpcall(function()
   wait_for([=[return received == "\\"]=], 500)
   send([=[ai\ac\al\ax]=])
   wait_for([=[return received == "\\ai\\ac\\al\\ax"]=])
-  rpc([[vim.o.timeoutlen = 150; received = ""; paint("Normal")]])
+  rpc([[vim.o.timeoutlen = 150; received = ""; paint("Vim: Normal")]])
   wait_for([[return vim.tbl_contains(vim.api.nvim_buf_get_lines(chat, 0, -1, false), "  Vim: Normal")]])
   send([=[\az]=])
   wait_for([[return received == "az"]])
   vim.wait(160)
   send([=[\a]=])
   wait_for([[return received == "aza"]])
-  rpc([[received = ""]])
+  rpc([[received = ""; paint("? for shortcuts   NORMAL · ⚠ warning")]])
+  wait_for([[
+    return vim.tbl_contains(vim.api.nvim_buf_get_lines(chat, 0, -1, false), "  ? for shortcuts   NORMAL · ⚠ warning")
+  ]])
   vim.wait(160)
   -- Send the shortcut as individual keystrokes, with editing text queued immediately after it.
   send([=[\]=])
@@ -99,6 +112,61 @@ local ok, err = xpcall(function()
   wait_for([=[return vim.api.nvim_get_current_line() == "focused\\"]=], 500)
   send([=[ai\ac\al\ax]=])
   wait_for([=[return vim.api.nvim_get_current_line() == "focused\\ai\\ac\\al\\ax"]=])
+  rpc([[require("config.codex-draft").exchange(""); repaint("empty")]])
+  send("/path")
+  wait_for([=[return vim.api.nvim_get_current_line() == "focused\\ai\\ac\\al\\ax/path"]=])
+  local function clear()
+    rpc([[vim.api.nvim_buf_set_lines(0, 0, -1, false, {""}); received = ""]])
+  end
+  clear()
+  send("<C-v>/tmp")
+  wait_for([[return vim.api.nvim_get_current_line() == "/tmp"]])
+  clear()
+  send("/model<CR>")
+  wait_for([[return vim.fn.mode() == "t" and received == "/model\r"]])
+  -- The CLI can finish an older idle frame just before painting the picker.
+  rpc([[repaint("empty")]])
+  assert(rpc([[return vim.fn.mode() == "t"]]), "Returned before the picker opened")
+  rpc([[repaint("command"); repaint("dialog")]])
+  assert(rpc([[return vim.fn.mode() == "t"]]), "Lost the native picker")
+  rpc([[repaint("empty")]])
+  local empty_draft = [[
+    return vim.fn.mode() == "i" and vim.bo.filetype == "codexdraft" and vim.api.nvim_get_current_line() == ""
+  ]]
+  wait_for(empty_draft)
+  clear()
+  send("/")
+  wait_for([[return received == "/" and vim.fn.mode() == "t"]])
+  rpc([[repaint("empty")]])
+  assert(rpc([[return vim.fn.mode() == "t"]]), "An old frame closed the menu")
+  rpc([[repaint("command")]])
+  send("<BS>")
+  wait_for([[return #received == 2]])
+  rpc([[repaint("empty")]])
+  wait_for(empty_draft)
+  clear()
+  send("/<BS>")
+  wait_for([[return #received == 2]])
+  rpc([[repaint("empty")]])
+  wait_for(empty_draft)
+
+  -- The native input may have changed independently of the visible draft.
+  rpc([[repaint("command")]])
+  send("/")
+  wait_for([[return vim.bo.filetype == "codexdraft" and vim.api.nvim_get_current_line() == "/"]])
+  clear()
+  rpc([[repaint("empty")]])
+  send("/status<CR>")
+  wait_for([[return received == "/status\r"]])
+  rpc([[repaint("dialog"); vim.api.nvim_set_current_win(editor)]])
+  rpc([[repaint("empty")]])
+  wait_for([[
+    return vim.fn.bufwinid("codex-draft://" .. chat) > 0 and vim.api.nvim_get_current_win() == editor
+  ]])
+  rpc([[require("config.codex-draft").toggle_controls()]])
+  wait_for([[return vim.fn.mode() == "t"]])
+  rpc([[repaint("command"); repaint("empty")]])
+  assert(rpc([[return vim.fn.mode() == "t"]]), "Manual native input returned automatically")
 end, debug.traceback)
 if channel then
   vim.fn.chanclose(channel)

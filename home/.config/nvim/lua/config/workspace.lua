@@ -1,4 +1,5 @@
 local file = require("config.workspace_file")
+local history = require("config.workspace_history")
 local M = {}
 local active
 local next_id = 0
@@ -53,9 +54,10 @@ local function refresh_views(added)
   end
 end
 
-local function activate(path, folders, added)
+local function activate(path, folders, added, key)
   next_id = next_id + 1
-  active = { id = next_id, path = path, folders = folders, collapsed = {} }
+  active = { id = next_id, path = path, folders = folders, collapsed = {}, key = key }
+  history.save(active)
   refresh_views(added)
 end
 
@@ -106,6 +108,7 @@ local function add(path)
     folders[#folders + 1] = { path = path }
   end
   active.folders = folders
+  history.save(active, { add = path })
   refresh_views(path)
 end
 
@@ -122,6 +125,7 @@ local function remove(path)
   table.remove(folders, index)
   active.folders = folders
   active.collapsed[path] = nil
+  history.save(active, { remove = path })
   refresh_views()
 end
 
@@ -133,7 +137,12 @@ local function save(path)
     path = path .. ".code-workspace"
   end
   file.save(path, active.folders)
-  active.path = path
+  local previous = active.key
+  active.path, active.key = path, nil
+  history.save(active)
+  if previous and active.key and previous ~= active.key then
+    history.forget(previous)
+  end
   refresh_views()
 end
 
@@ -159,11 +168,73 @@ local function input_command(name, action, prompt, completion)
   end, { nargs = "?", complete = completion, desc = prompt })
 end
 
+function M.key()
+  return active and active.key
+end
+
+function M.base_changed(root, base)
+  if not active then
+    return
+  end
+  for _, folder in ipairs(active.folders) do
+    local scope = require("config.review_changes").scope(folder.path)
+    if scope and scope.root == root then
+      history.base_changed(active.key, root, base)
+      return
+    end
+  end
+end
+
+function M.restore(entry)
+  local folders = entry.path and load_folders(entry.path).folders or entry.folders
+  local bases = require("config.diff_base")
+  local scopes = {}
+  for _, folder in ipairs(folders) do
+    local scope = require("config.review_changes").scope(folder.path)
+    if scope then
+      scopes[scope.root] = scope.vcs
+    end
+  end
+  if entry.root then
+    assert(scopes[entry.root] == "arc", "Missing PR checkout")
+    local head = vim.system({ "arc", "rev-parse", "HEAD" }, { cwd = entry.root, text = true }):wait(5000)
+    assert(head.code == 0 and vim.trim(head.stdout) == entry.merge, "PR worktree is at another revision")
+  end
+  local review = entry.progress ~= nil
+  local pending = {}
+  for root, vcs in pairs(scopes) do
+    local base = entry.bases and entry.bases[root]
+    if entry.root == root and not entry.bases then
+      base = { hash = entry.base, label = entry.base:sub(1, 8) }
+    end
+    if base then
+      if base.target then
+        assert(type(base.target) == "string" and not base.target:match("^-"), "Invalid merge-base target")
+        local result = vim.system({ vcs, "merge-base", base.target, "HEAD" }, { cwd = root, text = true }):wait(5000)
+        assert(result.code == 0, "Cannot refresh merge base in " .. root)
+        base.hash = vim.trim(result.stdout)
+      end
+      bases.verify(vcs, root, base.hash)
+      review = true
+    end
+    pending[root] = base or false
+  end
+  for root, base in pairs(pending) do
+    bases.restore(scopes[root], root, base or nil)
+  end
+  activate(entry.path, folders, nil, entry.id)
+  if review and next(scopes) then
+    return require("config.source-control").open_workspace(folders)
+  end
+  return M.explore(false, true, true)
+end
+
 function M.setup()
-  input_command("WorkspaceOpen", open, "Open workspace", "file")
-  input_command("WorkspaceAdd", add, "Add folder to workspace", "dir")
-  input_command("WorkspaceSave", save, "Save workspace", "file")
-  vim.api.nvim_create_user_command("WorkspaceRemove", function(opts)
+  vim.api.nvim_create_user_command("WList", history.pick, { desc = "Recent workspaces" })
+  input_command("WOpen", open, "Open workspace", "file")
+  input_command("WAdd", add, "Add folder to workspace", "dir")
+  input_command("WSave", save, "Save workspace", "file")
+  vim.api.nvim_create_user_command("WRemove", function(opts)
     if opts.args ~= "" then
       checked(remove, opts.args:gsub("\\([ \t])", "%1"))
     elseif active then
@@ -191,7 +262,7 @@ function M.setup()
         :totable()
     end,
   })
-  vim.api.nvim_create_user_command("WorkspaceClose", function()
+  vim.api.nvim_create_user_command("WClose", function()
     active = nil
     refresh_views()
   end, { desc = "Close workspace" })
@@ -256,6 +327,7 @@ local function reload_folders()
       local folders = load_folders(path).folders
       if not vim.deep_equal(active.folders, folders) then
         active.folders = folders
+        history.save(active)
         refresh_views()
       end
     end, active.path)
@@ -277,12 +349,47 @@ function M.roots()
   end, active.folders)
 end
 
-function M.reveal_directory(path)
+function M.snapshot()
+  return { path = active and active.path, roots = M.roots(), active = active ~= nil }
+end
+
+-- Unlike the interactive first :WAdd, never include an implicit cwd.
+function M.change(action, paths, persist)
+  if action == "set" then
+    local folders = {}
+    for _, value in ipairs(paths) do
+      local path = file.path(value)
+      assert(vim.fn.isdirectory(path) == 1, "Not a directory: " .. path)
+      if not find_folder(folders, path) then
+        folders[#folders + 1] = { path = path }
+      end
+    end
+    assert(#folders > 0, "Provide one or more directories")
+    activate(nil, folders)
+  elseif action == "add" or action == "remove" then
+    assert(persist or not (active and active.path), "Saved workspace: specify --persist to update the file")
+    if action == "add" and not active then
+      return M.change("set", paths)
+    end
+    local update = action == "add" and add or remove
+    update(paths[1])
+  elseif action == "open" then
+    open(paths[1])
+  elseif action == "save" then
+    save(paths[1])
+  else
+    assert(action == "list", "Unknown workspace action")
+  end
+  return M.snapshot()
+end
+
+function M.reveal_directory(path, existing_only)
   path = file.path(path)
   local roots = M.roots()
   if not vim.iter(roots):any(function(root)
     return path == root or vim.fs.relpath(root, path) ~= nil
   end) then
+    assert(not existing_only, "Add this directory to the workspace first")
     add(path)
   end
   local tab = vim.api.nvim_get_current_tabpage()
@@ -307,7 +414,7 @@ function M.reveal_directory(path)
   end)
 end
 
-local function open_explorer(project, view)
+local function open_explorer(project, view, at_roots)
   local opts = {}
   if project then
     opts.cwd = LazyVim.root()
@@ -317,26 +424,29 @@ local function open_explorer(project, view)
   end
   opts.explorer_view = view
   local path = vim.api.nvim_buf_get_name(0)
-  if vim.bo.buftype == "" and vim.fn.filereadable(path) == 1 then
+  if not at_roots and vim.bo.buftype == "" and vim.fn.filereadable(path) == 1 then
     local folders = opts.workspace_id and active.folders or { { path = opts.cwd or vim.fn.getcwd(0) } }
     return open_at_file(opts, folders, path)
   end
   return Snacks.explorer(opts)
 end
 
-function M.explore(project)
+function M.explore(project, ensure_open, at_roots)
   local view = project and "project" or (active and "workspace" or "cwd")
   local current = Snacks.picker.get({ source = "explorer" })[1]
   if not current then
-    return open_explorer(project, view)
+    return open_explorer(project, view, at_roots)
   end
   local previous = current.opts.explorer_view or "cwd"
+  if ensure_open and previous == view then
+    return current
+  end
   local tab = vim.api.nvim_get_current_tabpage()
   current:close()
   if previous ~= view then
     vim.schedule(function()
       if vim.api.nvim_get_current_tabpage() == tab and not Snacks.picker.get({ source = "explorer" })[1] then
-        open_explorer(project, view)
+        open_explorer(project, view, at_roots)
       end
     end)
   end

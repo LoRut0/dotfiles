@@ -279,6 +279,30 @@ if arg[1] == "--sample" then
   return
 end
 
+local function setup_terminal()
+  Snacks = {
+    win = function(opts)
+      local term = {
+        buf = api.nvim_create_buf(false, true),
+        win = api.nvim_get_current_win(),
+        on = function() end,
+        valid = function()
+          return true
+        end,
+        buf_valid = function(self)
+          return api.nvim_buf_is_valid(self.buf)
+        end,
+        show = function(self)
+          api.nvim_win_set_buf(self.win, self.buf)
+          return self
+        end,
+      }
+      opts.on_buf(term)
+      return term
+    end,
+  }
+end
+
 -- The child prints every reply it actually receives, including duplicates.
 local function terminal_colors()
   vim.opt.runtimepath:prepend(current)
@@ -301,27 +325,6 @@ local function terminal_colors()
       end
     end,
   })
-  Snacks = {
-    win = function(opts)
-      local term = {
-        buf = api.nvim_create_buf(false, true),
-        win = api.nvim_get_current_win(),
-        on = function() end,
-        valid = function()
-          return true
-        end,
-        buf_valid = function(self)
-          return api.nvim_buf_is_valid(self.buf)
-        end,
-        show = function(self)
-          api.nvim_win_set_buf(self.win, self.buf)
-          return self
-        end,
-      }
-      opts.on_buf(term)
-      return term
-    end,
-  }
   local function check(buf, background)
     local replies
     assert(
@@ -350,14 +353,97 @@ local function terminal_colors()
   check(open().buf, "0000/0000/0000")
 end
 
+local function zellij_attention()
+  local send, zellij = api.nvim_ui_send, vim.env.ZELLIJ
+  local sent = {}
+  api.nvim_ui_send = function(data)
+    sent[#sent + 1] = data
+  end
+  local function osc(payload)
+    return "\27]7501;" .. payload .. "\27\\"
+  end
+  local clear = osc("state=clear")
+  local expected = {
+    osc("state=idle:app=codex"),
+    osc("state=working:app=codex"),
+    osc("state=blocked:app=codex:kind=permission:id=startup/trust"),
+    osc("state=clear:id=startup/trust"),
+    osc("state=blocked:app=codex:kind=question"),
+    clear,
+    osc("state=error:app=codex"),
+    osc("state=done:app=codex"),
+  }
+  local ignored = osc("state=working:app=other") .. osc("state=working:app=codex:msg=private") .. "\27]9;ignore\7"
+  local function run(in_zellij)
+    vim.env.ZELLIJ = in_zellij
+    package.loaded["config.codex-terminal"] = nil
+    local term = require("config.codex-terminal").open({
+      "sh",
+      "-c",
+      [=[
+        IFS= read -r line
+        printf '%s' "$1"
+        IFS= read -r line
+      ]=],
+      "probe",
+      table.concat(expected) .. ignored,
+    }, { win = {} })
+    local channel = vim.bo[term.buf].channel
+    vim.cmd.enew()
+    api.nvim_chan_send(channel, "\n")
+    if in_zellij then
+      assert(
+        vim.wait(1000, function()
+          return #sent >= #expected
+        end),
+        "Missing Zellij reports while hidden"
+      )
+      assert(vim.deep_equal(sent, expected), vim.inspect(sent))
+    end
+    api.nvim_chan_send(channel, "\n")
+    assert(vim.fn.jobwait({ channel }, 2000)[1] == 0)
+    local after_exit = in_zellij and vim.list_extend(vim.list_slice(expected), { clear }) or {}
+    assert(vim.deep_equal(sent, after_exit), vim.inspect(sent))
+  end
+  run(nil)
+  run("0")
+  api.nvim_ui_send, vim.env.ZELLIJ = send, zellij
+end
+
 local function sample(root)
   local result = vim.system({ vim.v.progpath, "-u", "NONE", "-i", "NONE", "-l", script, "--sample", root }):wait()
   assert(result.code == 0, result.stderr)
   return vim.json.decode(result.stdout)
 end
 
+local function empty_composer()
+  local screen = require("config.codex-screen").new(32, 8)
+  local function paint(text, col)
+    local bytes = "\27[?2026h\27[5;1H\27[39;48;2;83;79;78m\27[2K\27[6;1H\27[2K\27[7;1H\27[2K"
+      .. "\27[6;1H\27[1m›\27[22m "
+      .. text
+      .. "\27[0m\27[6;"
+      .. col
+      .. "H\27[?25h\27[?2026l"
+    for i = 1, #bytes do
+      screen:feed(bytes:sub(i, i))
+    end
+    return assert(screen.frame).empty
+  end
+  assert(paint("\27[2mAsk Codex\27[22m", 3))
+  assert(not paint("/model", 9))
+  assert(not paint("\27[2mHint\27[22m", 4))
+  assert(not paint("\27[2m\27[22m/status", 3), "Home on a command looked empty")
+  assert(paint("\27[2mПодсказка", 3))
+  screen:feed("\27[?2026h\27[39;48;2;83;79;78m\27[2K\27[?2026l")
+  assert(not screen.frame.empty, "Erasing a line kept the placeholder")
+end
+
 local function draft_focus()
   vim.opt.runtimepath:prepend(current)
+  vim.o.number = true
+  vim.o.signcolumn = "yes"
+  vim.o.statuscolumn = "%l"
   for _, key in ipairs(require("plugins.codex").keys) do
     if key[1] == "<leader>ai" then
       vim.keymap.set(key.mode, key[1], key[2])
@@ -405,6 +491,12 @@ local function draft_focus()
     api.nvim_get_current_line() == [[dr\aiXaft]],
     "Insert-mode shortcut changed draft text: " .. api.nvim_get_current_line()
   )
+  vim.cmd.tabnew()
+  vim.cmd.edit(vim.fs.joinpath(current, "init.lua"))
+  assert(vim.wo.number and vim.wo.signcolumn == "yes" and vim.wo.statuscolumn == "%l", "New tab lost editor columns")
+  assert(vim.wo.winhighlight == "", "New tab inherited Codex highlights")
+  vim.cmd.tabclose()
+  assert(api.nvim_get_current_buf() == buf and not vim.wo.number and vim.wo.winhighlight:find("Normal:CodexPrompt"))
   api.nvim_set_current_win(editor)
   vim.fn.jobstop(job)
   api.nvim_win_close(term.win, true)
@@ -457,5 +549,8 @@ assert(samples[1].rows < 1000, "One page scroll walked distant history")
 assert(samples[1].preview_rows < 2000, "Preview redraw walked the gap to the cursor")
 assert(samples[1].draft_reads <= 5, "Draft exchange reread the buffer")
 draft_focus()
+empty_composer()
+setup_terminal()
 terminal_colors()
+zellij_attention()
 print("Codex integration checks passed")

@@ -2,8 +2,9 @@ local arcadia = require("config.arcadia")
 local workspace = require("config.workspace")
 local M = {}
 
-function M.grep(remote)
+local function search(source, title, remote)
   local dirs = {}
+  local has_arcadia = false
   local roots = workspace.roots()
   if #roots == 0 then
     Snacks.notify.warn("No workspace folders to search")
@@ -16,9 +17,10 @@ function M.grep(remote)
     elseif remote and not root then
       Snacks.notify.warn("Skipping workspace folder outside Arcadia: " .. dir)
     elseif not remote and dir == root then
-      Snacks.notify.warn("For local search, add a workspace folder inside " .. dir .. " with :WorkspaceAdd")
+      Snacks.notify.warn("For local search, add a workspace folder inside " .. dir .. " with :WAdd")
     else
       dirs[#dirs + 1] = dir
+      has_arcadia = has_arcadia or root ~= nil
     end
   end
   if #dirs == 0 then
@@ -33,20 +35,34 @@ function M.grep(remote)
   end, dirs)
 
   if not remote then
-    return Snacks.picker.grep({
-      title = "Grep Workspace (local)",
+    local opts = {
+      title = title .. " (local)",
       dirs = dirs,
-      finder = require("snacks.picker.source.grep").grep,
-    })
+      finder = require("snacks.picker.source." .. source)[source],
+    }
+    if source == "grep" and has_arcadia then
+      local guard = require("config.arcadia_grep_guard")
+      opts.finder = guard.grep
+      opts.on_close = guard.cancel
+    end
+    return Snacks.picker.pick(source, opts)
   end
 
   local finders = vim.tbl_map(function(dir)
     return function(opts, ctx)
       local scoped = vim.tbl_extend("force", opts, { cwd = dir })
-      return arcadia.grep(scoped, ctx:clone(scoped))
+      return arcadia[source](scoped, ctx:clone(scoped))
     end
   end, dirs)
-  return Snacks.picker.grep({ title = "Grep Workspace (Arcadia trunk)", finder = finders })
+  return Snacks.picker.pick(source, { title = title .. " (Arcadia trunk)", finder = finders, live = true })
+end
+
+function M.files(remote)
+  return search("files", "Find Workspace Files", remote)
+end
+
+function M.grep(remote)
+  return search("grep", "Grep Workspace", remote)
 end
 
 function M.arcadia_folder()

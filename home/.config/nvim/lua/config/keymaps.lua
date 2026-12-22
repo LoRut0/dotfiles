@@ -42,6 +42,7 @@ end, { desc = "Compare With Revision" })
 
 vim.keymap.set("n", "gb", function() require("config.diff_navigation").move(-1) end, { desc = "Go Back" })
 vim.keymap.set("n", "gB", function() require("config.diff_navigation").move(1) end, { desc = "Go Forward" })
+require("config.diff_view").map_hunks()
 
 for tab = 1, 10 do
 	for _, prefix in ipairs({ "<leader><Tab>", "<leader>tab" }) do

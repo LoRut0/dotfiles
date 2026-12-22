@@ -103,10 +103,16 @@ local function layout(s, focus)
   if session ~= s or not s.term:valid() then
     return
   end
-  -- The native text can be read once Codex repaints its composer after a dialog.
-  if s.return_to_draft and s.prompt and not s.handoff and not s.editor_frame and settled(s) then
-    s.return_to_draft, s.controls = nil, false
-    request(s, "read", true)
+  if s.prompt and not s.handoff and not s.editor_frame and settled(s) then
+    if s.return_to_draft then
+      -- Manual switches can bring native edits back after a dialog.
+      s.return_to_draft, s.controls = nil, false
+      request(s, "read", true)
+    elseif s.controls == "slash" and s.band and s.band.empty then
+      -- Both inputs are empty. Avoid opening the external editor, which
+      -- would flush keys typed immediately after the command.
+      s.controls, s.insert = false, true
+    end
   end
   local current = api.nvim_get_current_win()
   local native = not composite(s)
@@ -194,6 +200,10 @@ local function frame(s, band)
     return
   end
   local had_prompt, after_editor = s.prompt, s.editor_frame
+  -- Ignore any idle repaints still in flight when the slash was typed.
+  if s.controls == "opening-slash" and not (band and band.empty) then
+    s.controls = "slash"
+  end
   s.editor_frame = nil
   s.prompt = band ~= nil
   if s.prompt then
@@ -209,6 +219,7 @@ local function frame(s, band)
   -- matters when it moves the composer or releases a draw held during sync.
   if
     had_prompt ~= s.prompt
+    or (s.controls == "slash" and band and band.empty)
     or (s.prompt and s.return_to_draft)
     or (composite(s) and not visible(s) and s.term:valid())
   then
@@ -251,8 +262,8 @@ request = function(s, action, quiet)
   end, 3000)
 end
 
-local function focus_controls(s)
-  s.controls, s.pending, s.return_to_draft = true, nil, nil
+local function focus_controls(s, controls)
+  s.controls, s.pending, s.return_to_draft = controls or "manual", nil, nil
   layout(s, true)
 end
 
@@ -475,6 +486,24 @@ function M.attach(term)
   vim.bo[s.buf].filetype = "codexdraft"
   vim.bo[s.buf].undofile = false
   api.nvim_buf_set_name(s.buf, "codex-draft://" .. chat)
+  vim.keymap.set("i", "/", function()
+    if
+      composite(s)
+      and not s.pending
+      and not s.handoff
+      and not s.editor_frame
+      and settled(s)
+      and s.term.screen.frame
+      and s.term.screen.frame.empty
+      and api.nvim_buf_line_count(s.buf) == 1
+      and api.nvim_get_current_line() == ""
+    then
+      serial = serial + 1 -- Cancel the delayed initial read while using the menu.
+      focus_controls(s, "opening-slash")
+    end
+    -- Prepend to typeahead so fast typing reaches the same input in order.
+    api.nvim_feedkeys("/", "in", false)
+  end, { buffer = s.buf, nowait = true, desc = "Open Codex commands in an empty draft" })
   vim.keymap.set({ "n", "i" }, "<CR>", function()
     request(s, "send")
   end, { buffer = s.buf, desc = "Send draft through Codex" })
@@ -496,7 +525,25 @@ function M.attach(term)
   vim.keymap.set("n", "<leader>ad", function()
     request(s, "apply")
   end, { buffer = s.buf, desc = "Copy draft and focus Codex input" })
-  require("config.codex-window").attach(chat, term.passthrough)
+  -- Fast input such as /<BS> can be processed in a single CLI repaint.
+  -- Allow one redraw interval for an in-flight idle frame to be superseded
+  -- by the menu before accepting an empty-to-empty transition.
+  local finish_keys = { [vim.keycode("<BS>")] = true, ["\r"] = true, ["\t"] = true, [vim.keycode("<C-u>")] = true }
+  require("config.codex-window").attach(chat, term.passthrough, function(key)
+    if s.controls == "opening-slash" and finish_keys[key] then
+      local epoch, before = serial, s.band
+      vim.defer_fn(function()
+        if session == s and serial == epoch and s.controls == "opening-slash" then
+          s.controls = "slash"
+          if s.band ~= before then
+            update(s)
+          else
+            s.band = nil
+          end
+        end
+      end, 50)
+    end
+  end)
   -- Leave Terminal mode before the focus mapping handles queued typing.
   vim.keymap.set(
     "t",

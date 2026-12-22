@@ -11,6 +11,11 @@ keybinds {
 theme "gruvbox-dark"
 default_shell "/Users/lorut0/.config/zellij/login-zsh"
 
+session_serialization true
+serialize_pane_viewport true
+scrollback_lines_to_serialize 0
+serialization_interval 10
+
 terminal {
     font "JetBrainsMonoNL Nerd Font Mono"
     font_size 14

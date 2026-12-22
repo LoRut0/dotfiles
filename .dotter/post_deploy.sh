@@ -17,7 +17,7 @@ case "${DOTFILES_PROFILE:-}" in
         fi
         domain="gui/$(id -u)"
         if ! launchctl print "$domain" >/dev/null 2>&1; then
-            echo 'Arc LaunchAgents will load at the next graphical login.' >&2
+            echo 'LaunchAgents will load at the next graphical login.' >&2
             exit 0
         fi
         if [[ -d '/Applications/Space Rabbit.app' || -d "$HOME/Applications/Space Rabbit.app" ]]; then
@@ -30,7 +30,7 @@ case "${DOTFILES_PROFILE:-}" in
         else
             echo 'Install Alacritty and redeploy the mac profile to register ssh:// links.' >&2
         fi
-        for label in com.lorut0.arc-autostart com.lorut0.arc-trunk-update; do
+        for label in com.lorut0.arc-autostart com.lorut0.arc-trunk-update com.lorut0.zellij-restore; do
             if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
                 launchctl bootstrap "$domain" "$HOME/Library/LaunchAgents/$label.plist"
             fi

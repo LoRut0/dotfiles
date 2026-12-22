@@ -111,13 +111,21 @@ local function label(item)
   return item.path .. (item.line and ":" .. item.line or "") .. (item.col and ":" .. item.col or "")
 end
 
-local function open(item)
+local function open(item, split)
   if not vim.uv.fs_stat(item.path) then
     return vim.notify("Missing path: " .. item.path)
   end
   local win = require("snacks.picker.core.main").new():get()
-  if win and vim.bo[api.nvim_win_get_buf(win)].buftype == "" and not vim.wo[win].diff then
+  local buf = win and vim.bo[api.nvim_win_get_buf(win)]
+  -- The startup dashboard is a nofile buffer in the editor's main window.
+  local dashboard = buf and buf.filetype == "snacks_dashboard" and api.nvim_win_get_config(win).relative == ""
+  if win and (buf.buftype == "" or dashboard) and not vim.wo[win].diff then
     api.nvim_set_current_win(win)
+    if split == "vsplit" then
+      vim.cmd.vnew()
+    elseif split == "split" then
+      vim.cmd.new()
+    end
   else
     vim.cmd("leftabove vnew")
   end
@@ -132,6 +140,11 @@ local function open(item)
     api.nvim_win_set_cursor(0, { row, col < 0 and #line or col })
     vim.cmd("normal! zvzz")
   end
+end
+
+function M.open_file(item, split)
+  assert(vim.fn.filereadable(item.path) == 1, "Missing file: " .. item.path)
+  open(item, split)
 end
 
 local function choose(items, title)

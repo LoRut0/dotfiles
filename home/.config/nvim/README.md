@@ -17,24 +17,35 @@ The leader key is `\`.
 
 | Shortcut | Search scope |
 | --- | --- |
+| `\ff` | Find files by name on disk in the workspace folders, including new, non-ignored files. |
+| `\fF` | Find files by name on indexed trunk in each Arcadia workspace folder. |
 | `\sg` | Search workspace files on disk with ripgrep, including saved edits and new, non-ignored files. |
 | `\sG` | Search indexed trunk with `ya grep --remote` in each Arcadia workspace folder. |
 | `\sA` | Enter an Arcadia directory to search on trunk. The prompt starts at the checkout root. Accept it to search all of Arcadia, or enter a subdirectory. |
 
-Workspace folders come from `:WorkspaceOpen` or `:WorkspaceAdd`. With no
-active workspace, `\sg` and `\sG` use the current window's working directory
-(`:pwd`). To search locally from an Arcadia mount, select a service or library
-folder. Local search skips the mount root.
+Workspace folders come from `:WOpen` or `:WAdd`. With no
+active workspace, these four workspace shortcuts use the current window's
+working directory (`:pwd`). Local searches skip the Arcadia mount root, so
+select a service or library folder there. Trunk searches skip folders outside
+Arcadia.
+
+When a local `\sg` search includes an Arcadia folder, Neovim counts files
+across all selected folders with `rg --files` before searching their contents.
+It stops counting and blocks the search as soon as the total exceeds 10,000
+files. A timeout of two seconds or a counting error also blocks the search.
+Narrow the workspace or use `\sG` to search indexed trunk.
+Set `vim.g.arcadia_grep_max_files` to change the limit.
+Neovim caches the result for 60 seconds per set of folders, file filters and
+limit. Changing the search text alone reuses the check.
 
 Inside Arcadia, `\/` searches trunk at the project root (`:LazyRoot`).
-Word and file searches also use the checkout's `ya grep --remote`. Each
-remote query returns up to 1,000 results. Opening a result opens the file
-in your checkout.
+Word searches and the project-root file picker (`\<Space>`) also use the
+checkout's `ya grep --remote`. Outside Arcadia, these shortcuts use the usual
+Snacks backends. Each remote query returns up to 1,000 results per folder.
+Opening a result opens the file in your checkout.
 
-File search (`\ff` for cwd, `\fF` or `\<Space>` for the root) waits for a
-query instead of scanning the checkout. Type a path fragment; space-separated
-fragments match in order.
-Outside Arc checkouts, the usual Snacks search backends remain in use.
+Trunk filename search waits for a query. Type a path fragment or enter
+space-separated fragments to match them in order.
 
 When saving Python, C/C++, Go, YAML, or JSON files inside an Arc checkout,
 Neovim runs that checkout's `ya style` on the buffer before writing it. This
@@ -61,29 +72,96 @@ the corresponding checkout. Press `\=` again to restore the full tree.
 Reopening the explorer uses your last choice for the rest of the Neovim session.
 Press `=` on a file in either view to open its side-by-side diff.
 
-- `:WorkspaceAdd /path/to/folder` adds a folder. The first addition starts a
-  temporary workspace with the current window's working directory first and
+Press **w** on the startup dashboard or run `:WList` to search recent
+workspaces. Opening a workspace, changing folders or comparison modes, and
+toggling review marks move it to the top. The list shows the last known
+review count. Enter restores the folders and opens the changes picker for
+reviews or Explorer for other workspaces. Ctrl-d removes a history entry
+after confirmation and leaves the files, review marks and worktree intact.
+The dashboard's **s** continues to restore the current directory's session.
+
+Neovim automatically saves workspace history in `stdpath("state")/workspaces/entries`.
+Launching Neovim in a directory alone does not add it to the list.
+
+- `:WAdd /path/to/folder` adds a folder. The first addition starts a
+  workspace with the current window's working directory first and
   the added folder second. Adding the same directory twice keeps one entry.
   Omit the path for a prompt with directory completion.
-- `:WorkspaceSave ~/workspaces/example.code-workspace` saves a temporary workspace.
-- `:WorkspaceOpen ~/workspaces/example.code-workspace` opens a saved VS Code
+- `:WSave ~/workspaces/example.code-workspace` exports the current folder list.
+- `:WOpen ~/workspaces/example.code-workspace` opens a saved VS Code
   workspace, replacing the current folder list with the local folders from
   that file and their display names.
-- `:WorkspaceRemove` lets you select a folder to remove from the workspace.
-  For a saved workspace, adding and removing entries updates its `folders`
+- `:WRemove` lets you select a folder to remove from the workspace.
+  For an external workspace, adding and removing entries updates its `folders`
   array on disk.
-- `:WorkspaceClose` closes the active workspace.
+- `:WClose` closes the active workspace and keeps it in history.
 
 The sidebar opens files using their original paths. Workspace commands keep
 Neovim's working directory separate, so clangd can select each service's
 compilation database by file path.
 
-Press `/` to filter the tree, then `Enter` to focus the results. Use `n` and `N`
-to jump to the next or previous match. Use `j` and `k` to move through every row.
-The query remains active while you expand or collapse directories with `l`/`h`
-or `Enter`, and while you open files. Press `/` again to edit the query.
-Press `Esc` in the search field or in the filtered results to hide the field,
-clear the filter, and keep the cursor on the same file or folder in the tree.
+### Filtering paths in Explorer and `\gs`
+
+Press `/` to start or edit a filter. Type a path fragment such as `src/cart`.
+Uppercase letters make the match case-sensitive. Press `Enter` to focus the
+results. The filter stays active while you browse.
+
+- `n` and `N` jump between matches, skipping folders shown only for context.
+  Counts work too. For example, `3n` jumps ahead three matches.
+- `j` and `k` visit every row. In the tree, use `h` to collapse a folder and
+  `l` or `Enter` to toggle it.
+- `Esc` in the field or filtered results clears the query and keeps the selected
+  file or folder in view. With no matches, it restores the original selection.
+  Explorer hides the field. In `\gs` it stays visible with the line counts.
+- In the list, `Esc` with no filter closes the panel. `q` closes it even with
+  a filter active.
+
+## Control Neovim from Codex
+
+The Dotter `nvim` profile installs `nvim-ctl`. The `ai` profile adds the
+[`nvim-control` skill](../../.agents/skills/nvim-control/SKILL.md).
+Start a fresh terminal Neovim after deployment. Each interactive editor
+registers its local RPC socket under `stdpath("state")/nvim-ctl`.
+Headless and VS Code sessions are excluded.
+
+```sh
+nvim-ctl --help
+nvim-ctl --json list
+nvim-ctl launch "$PWD" --name review
+nvim-ctl --target review workspace set "$PWD" "$HOME/.config/nvim"
+nvim-ctl --target review explorer
+nvim-ctl --target review status
+```
+
+Launch and PR setup default to a new tab in Codex's Zellij session.
+The CLI matches the current Codex thread title to a running Codex pane
+and falls back to `ZELLIJ_SESSION_NAME` if no title matches. Ambiguous
+matches or a missing attached client stop the default launch.
+On macOS, use `--zellij window` for a separate window or `--zellij auto`
+to allow a window when no session is attached.
+
+The embedded chat targets its parent editor
+by default. Outside it, select a name, PID or directory with `--target`.
+Without a target, the current directory must match one editor's cwd or
+workspace root. Use absolute paths when caller and editor directories differ.
+
+`workspace set` replaces roots and records the workspace in local history.
+An explicit `workspace save FILE` exports a VS Code workspace. Changing an
+external workspace with `workspace add` or
+`workspace remove` requires `--persist`. Use `open FILE:LINE:COLUMN` for
+1-based character positions and `quickfix load --stdin` for an ordered JSON
+array of locations with 1-based byte columns. Browse the list with `:copen`,
+`]q` and `[q`.
+
+Ask Codex to open a PR in Neovim alongside a review. The skill keeps a
+leased worktree per PR iteration, sets the workspace and compares the
+merge revision with the diff set's base. Review metadata lives under
+`$XDG_STATE_HOME/nvim-control/reviews` (default `~/.local/state/nvim-control/reviews`).
+Each iteration appears separately in `:WList`. Opening a review checks the
+worktree revision. If its mount is unavailable the picker offers to resume
+it through nvim-control. Closing Neovim leaves the worktree available.
+Request cleanup separately.
+Database generation with `arc-compdb` invokes a build and requires an explicit request.
 
 ## Codex
 
@@ -117,6 +195,17 @@ position. Use normal Neovim editing commands here. Enter in Insert or Normal mod
 sends the draft through the Codex prompt.
 After sending, the same draft stays focused in Insert mode, ready for the next prompt.
 Shift+Enter inserts a newline in Insert mode or moves down in Normal mode.
+
+Type `/` in an empty draft in Insert mode to open Codex’s own command menu.
+Continue typing to filter, use the arrows to select, and press Enter to run.
+Codex handles Tab, arguments and nested dialogs. When its input is empty again,
+you return to the draft in Insert mode. Esc can leave the command text in place.
+Delete the remaining text to return, or press Ctrl+E to edit it in Neovim.
+For a leading literal slash (e.g. `/tmp`), press Ctrl+V then `/`.
+Slashes inside text and Normal-mode search keep their usual behavior.
+If the native input already contains text or its empty placeholder isn't
+recognized, `/` stays in the draft. Use `\ac` in Normal mode for manual access.
+
 Window navigation skips the Codex transcript. Press `\ac` in Normal mode to
 switch to the native Codex input. Press `\ac` again in Codex to resume
 editing the draft. Plain clicks leave the transcript unfocused, and file links
@@ -144,6 +233,11 @@ interrupts a draft transfer, press Enter again when you want to send it.
 Other completed screens without a recognizable prompt also use the full terminal.
 
 Hiding the panel preserves the draft and cursor until you exit Neovim.
+In Zellij, the Neovim pane reports Codex activity, questions, approvals,
+completions, and errors to the Zellij inbox even while the split is hidden.
+Zellij applies its usual notification and mute settings. After jumping to the
+pane, use `\ai` to focus Codex.
+
 If the Codex prompt and the draft both changed, select which version to use
 and press `\ad` again to transfer it.
 
@@ -183,30 +277,85 @@ Press `\ug` to open the **Git / Arc** UI group. `\ugs` toggles Git gutter
 signs and `\ugo` toggles the inline diff overlay in an Arc buffer.
 Indent guides are available under `\u|`.
 
-`\gs` shows changes in the workspace or current checkout as a folder tree by
-default. Press `t` to switch between the tree and a flat list. Neovim remembers
-the view for the session. In the tree, `Enter` expands or collapses a folder.
-Press `/` to search by path, including files inside collapsed folders.
+`\gs` opens a fullscreen picker with a folder tree and a formatted diff preview
+for both working changes and revision comparisons. The tree fits its longest row
+up to 3/7 of the available width. Searching and folding keep that width stable.
+On narrow screens the preview sits below the list. Partially staged files show
+separate unstaged and staged patches. Press `t` to switch between the tree and
+a flat list. Neovim remembers the view for the session. In the tree, `Enter`
+expands or collapses a folder.
+Use the [same path filter as Explorer](#filtering-paths-in-explorer-and-gs)
+in either view. It searches inside collapsed folders and stays active when
+you switch views with `t`.
+
 The upper-right corner shows added and removed lines across all files in the
 comparison. Each file has its own `+N −M` on the right in both views. Searching
 or folding folders keeps the overall counts. Working changes count the net diff
 from `HEAD`, including new files. Binary files are labelled `binary`.
 Use `\ugb` to toggle comparison with the merge base against `trunk` in
-Arcadia or the default branch in Git. Use `\ugr` to choose a revision.
+Arcadia or the default branch in Git. If local `trunk` predates the branch
+point, Neovim keeps the comparison off and offers to run
+`arc pull --ff-only trunk` in that checkout. After a successful update it
+checks the revisions again before enabling the comparison.
+Use `\ugr` to choose a revision manually.
 
 Press `c` to mark a file as reviewed or clear its mark. On a folder, `c`
 marks all changed files inside it, including files hidden by a filter or fold.
 Press it on a fully reviewed folder to clear those marks. A check mark (✓)
 shows a completed file or folder, and ◐ shows a partially reviewed folder.
 The title counts reviewed files out of all changed files in the comparison.
-Marks last for the Neovim session and are tracked separately for each checkout
-and comparison base. Refreshing or reopening the picker clears a file’s mark
-if its status, size, or modification time changed.
+Marks in `\gs` survive restarts, including outside a workspace. A Python 3
+worker stores paths, status and content fingerprints under
+`stdpath("state")/workspaces/reviews`. It checks both versions and, for working
+changes, the index. A change to either side clears the mark. Touching a file
+or updating unrelated commits preserves it. Renamed files need a new review.
+
+Each checkout, branch and comparison mode has its own progress. The merge
+base from `\ugb` follows the branch. Manual revisions from `\ugr` remain
+pinned. A new nvim-control PR iteration starts with matching files from
+the preceding reviewed iteration, even across different worktrees.
+
+Reopening the picker or pressing `r` refreshes marks. An open picker also
+refreshes after a save, a shell command, terminal exit or focus return.
+An external change without a focus event appears on the next refresh.
+Until verification finishes, files stay visible as unchecked.
+
+Press `C` in the `\gs` list or preview to show only unchecked files. The title
+shows `Unchecked only [C]`. Pressing `c` now hides the reviewed file or folder
+and selects the next visible unchecked file, wrapping at the end. Press `C`
+again to show all files matching the current path filter. The setting persists
+for the Neovim session across tree and list views. Review progress and line
+counts still cover the whole comparison.
 
 Move with `j`/`k` to preview changes. In the changes list and Git Diffview file panel,
 `Enter` or `d` shows the selected diff and `o` edits the working file. Inside a diff, `\gs` overlays
-the changes picker. Esc returns to the comparison. Enter or `d` selects a
-comparison, and `o` opens the working file for editing. Press `r` to refresh.
+the changes picker with the previous filter and file selected. Press `q` to
+return to the comparison or `r` to refresh the list.
+
+### Reading a diff inside `\gs`
+
+Press `Ctrl-w l` to focus the preview and `Ctrl-w h` or `Esc` to return to the
+list. Press `q` to close the picker. Use normal motions, `/` to search visible
+text, and `]h` or `[h` to jump between changes. Select and yank code as usual.
+The line numbers and diff signs stay out of the copied text.
+
+Each change has six lines of context on either side when available. Function
+signatures appear in the dividers until you reveal the declaration. The top
+border shows the signature when you scroll past the declaration into the body.
+Click `▼` or press `J` on a divider to extend the upper block downwards by up
+to 20 lines. Click `▲` or press `K` to extend the lower block upwards. Press
+`zM` to collapse the extra context. The picker remembers the view per file
+until refresh or close.
+
+In the preview, `c` toggles the review mark, `o` opens the corresponding working
+line and `d` opens the separate comparison. Use `d` for patches larger than
+the Snacks preview limit. In files over that limit, small patches still
+display with their original context.
+
+### Navigating a two-pane diff
+
+In either diff pane, `]h` jumps to the next change in the open comparison and
+`[h` jumps to the previous one. A count skips multiple changes.
 
 In a two-pane comparison, `gd` follows a definition and `gr` opens the references
 for the symbol under the cursor. From the historical pane, `gr` queries the

@@ -44,6 +44,9 @@ return {
         "--no-alt-screen",
         "-c",
         "tui.vim_mode_default=true",
+        -- Neovim brackets pastes. Rapid /command + Enter must stay keystrokes.
+        "-c",
+        "disable_paste_burst=true",
         -- A composer-only alias lets the draft submit without pressing Enter in a dialog.
         "-c",
         'tui.keymap.composer.submit=["enter","f12"]',

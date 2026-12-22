@@ -1,6 +1,4 @@
-local function searching(picker)
-  return picker.input.filter.meta.searching
-end
+local Filter = require("config.picker_filter")
 
 local function collapsed(picker, item)
   local key = picker.opts.modified and "_collapsed_modified_dirs" or "_collapsed_search_dirs"
@@ -10,93 +8,26 @@ local function collapsed(picker, item)
   return picker[key][root]
 end
 
-local function toggle_directory(picker, item)
-  local dirs = collapsed(picker, item)
-  dirs[item.file] = not dirs[item.file] or nil
-  picker.list:set_target()
-  picker:find()
+local function reload(picker, item, restore)
+  picker._collapsed_search_dirs = nil
+  if item and item.parent and not picker.opts.modified then
+    require("snacks.explorer.tree"):show(item.file)
+    if item.workspace_root then
+      return picker.opts.actions.workspace_fold_root(picker, { file = item.workspace_root }, false, restore)
+    end
+  end
+  picker:find({ on_done = restore })
 end
 
-local function move_to_match(picker, direction)
-  local count = vim.v.count1
-  if not searching(picker) then
-    -- Keep LazyVim's normal search direction when the Explorer filter is off.
-    local key = (direction == 1) == (vim.v.searchforward == 1) and "n" or "N"
-    vim.cmd.normal({ args = { count .. key .. "zv" }, bang = true })
-    return
+local function close(picker, item)
+  if item and item.workspace_root then
+    local dir = (item.workspace_top or (item.dir and item.open)) and item or item.parent
+    if dir and dir.workspace_top then
+      return picker.opts.actions.workspace_fold_root(picker, dir, true)
+    end
+    picker:set_cwd(item.workspace_root)
   end
-
-  local list = picker.list
-  local size = list:count()
-  if size == 0 then
-    return
-  end
-  local wrap = vim.o.wrapscan
-  local step = list.reverse and -direction or direction
-  local distance = wrap and size or (step == 1 and size - list.cursor or list.cursor - 1)
-  local matches = {}
-  for offset = 1, distance do
-    local index = (list.cursor + offset * step - 1) % size + 1
-    local item = list:get(index)
-    if not item.child_match_only and (item.parent or not item.internal) then
-      matches[#matches + 1] = index
-      if #matches == count then
-        break
-      end
-    end
-  end
-
-  local target = matches[count]
-  if not target and wrap and #matches > 0 then
-    target = matches[(count - 1) % #matches + 1]
-  end
-  if target then
-    list:set_target(target, nil, { force = true })
-    list:render()
-  end
-end
-
-local function clear_filter(picker, item)
-  item = item or picker._explorer_filter_origin
-  local row = picker.list.cursor - picker.list.top
-  picker:norm(function()
-    if picker.closed then
-      return
-    end
-    picker._explorer_filter_origin = nil
-    picker._collapsed_search_dirs = nil
-    local filter = picker.input.filter
-    local had_filter = not filter:is_empty() or searching(picker)
-    if picker.input.win:valid() then
-      picker.input:set("", "")
-    else
-      filter.pattern, filter.search = "", ""
-    end
-    picker:toggle("input", { enable = false, focus = "list" })
-    if not had_filter then
-      return
-    end
-
-    local function restore_cursor()
-      if not item or picker.closed or not filter:is_empty() then
-        return
-      end
-      for candidate, index in picker:iter() do
-        if candidate.file == item.file and candidate.workspace_root == item.workspace_root then
-          picker.list:set_target(index, math.max(1, index - row), { force = true })
-          picker.list:render()
-          return
-        end
-      end
-    end
-    if item and item.parent and not picker.opts.modified then
-      require("snacks.explorer.tree"):show(item.file)
-      if item.workspace_root then
-        return picker.opts.actions.workspace_fold_root(picker, { file = item.workspace_root }, false, restore_cursor)
-      end
-    end
-    picker:find({ on_done = restore_cursor })
-  end)
+  return require("snacks.explorer.actions").actions.explorer_close(picker, item)
 end
 
 return {
@@ -125,7 +56,7 @@ return {
   opts = {
     picker = {
       sources = {
-        explorer = {
+        explorer = Filter.configure({
           finder = require("config.arc_explorer").finder,
           hidden = false,
           ignored = {},
@@ -154,30 +85,8 @@ return {
             explorer_diff = function(picker, item)
               require("config.source-control").explorer_diff(picker, item)
             end,
-            open_filter = function(picker, item)
-              if picker.input.filter:is_empty() then
-                picker._explorer_filter_origin = item
-              end
-              Snacks.picker.actions.focus_input(picker)
-            end,
-            apply_filter = function(picker)
-              picker:focus("list")
-            end,
-            next_filter_match = function(picker)
-              move_to_match(picker, 1)
-            end,
-            prev_filter_match = function(picker)
-              move_to_match(picker, -1)
-            end,
-            clear_filter = clear_filter,
-            cancel_filter = function(picker, item)
-              if not picker.input.filter:is_empty() or searching(picker) then
-                return clear_filter(picker, item)
-              end
-              Snacks.picker.actions.cancel(picker)
-            end,
             confirm_filtered = function(picker, item, action)
-              if not picker.opts.modified and not searching(picker) then
+              if not picker.opts.modified and not Filter.active(picker) then
                 if item and item.workspace_top then
                   return picker.opts.actions.workspace_fold_root(picker, item, item.open)
                 end
@@ -187,25 +96,9 @@ return {
                 return
               end
               if item.dir then
-                toggle_directory(picker, item)
+                Filter.toggle_directory(picker, item, collapsed(picker, item))
               else
                 Snacks.picker.actions.jump(picker, item, action)
-              end
-            end,
-            close_filtered = function(picker, item)
-              if not picker.opts.modified and not searching(picker) then
-                if item and item.workspace_root then
-                  local dir = (item.workspace_top or (item.dir and item.open)) and item or item.parent
-                  if dir and dir.workspace_top then
-                    return picker.opts.actions.workspace_fold_root(picker, dir, true)
-                  end
-                  picker:set_cwd(item.workspace_root)
-                end
-                return require("snacks.explorer.actions").actions.explorer_close(picker, item)
-              end
-              local dir = item and (item.dir and item or item.parent)
-              if dir and not collapsed(picker, dir)[dir.file] then
-                toggle_directory(picker, dir)
               end
             end,
             close_directories = function(picker)
@@ -222,29 +115,24 @@ return {
             end,
           },
           win = {
-            input = {
-              keys = {
-                ["<CR>"] = { "apply_filter", mode = { "i", "n" } },
-                ["<Esc>"] = { "clear_filter", mode = { "i", "n" } },
-              },
-            },
             list = {
               keys = {
                 ["<leader>="] = "toggle_changes",
                 ["="] = "explorer_diff",
                 ["Z"] = "close_directories",
-                ["/"] = "open_filter",
-                ["i"] = "open_filter",
-                ["n"] = "next_filter_match",
-                ["N"] = "prev_filter_match",
-                ["<Esc>"] = "cancel_filter",
-                ["<CR>"] = "confirm_filtered",
-                ["l"] = "confirm_filtered",
-                ["h"] = "close_filtered",
               },
             },
           },
-        },
+        }, {
+          hide_input = true,
+          reload = reload,
+          close = close,
+          folds = function(picker, item)
+            if picker.opts.modified or Filter.active(picker) then
+              return collapsed(picker, item)
+            end
+          end,
+        }),
       },
     },
   },

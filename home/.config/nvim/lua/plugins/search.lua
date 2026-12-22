@@ -4,7 +4,7 @@ return {
     opts = {
       picker = {
         config = function(opts)
-          if vim.wo.diff then
+          if vim.wo.diff or opts.source == "lsp_definitions" then
             require("config.diff_navigation").configure_picker(opts)
           end
         end,
@@ -16,8 +16,20 @@ return {
       },
     },
     keys = {
-      { "<leader>ff", LazyVim.pick("files", { root = false }), desc = "Find Files (cwd)" },
-      { "<leader>fF", LazyVim.pick("files"), desc = "Find Files (Root Dir)" },
+      {
+        "<leader>ff",
+        function()
+          require("config.workspace_search").files(false)
+        end,
+        desc = "Find Workspace Files (local)",
+      },
+      {
+        "<leader>fF",
+        function()
+          require("config.workspace_search").files(true)
+        end,
+        desc = "Find Workspace Files (Arcadia trunk)",
+      },
       {
         "<leader>sg",
         function()

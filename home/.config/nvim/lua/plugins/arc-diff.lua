@@ -77,15 +77,7 @@ local function attach(buf)
     callback = refresh,
   })
   refreshers[buf] = { root = root, refresh = refresh }
-  for key, direction in pairs({ ["]h"] = "next", ["[h"] = "prev" }) do
-    vim.keymap.set("n", key, function()
-      if vim.wo.diff then
-        vim.cmd.normal({ direction == "next" and "]c" or "[c", bang = true })
-      else
-        MiniDiff.goto_hunk(direction)
-      end
-    end, { buffer = buf, desc = direction == "next" and "Next Hunk" or "Prev Hunk" })
-  end
+  require("config.diff_view").map_hunks(buf, MiniDiff.goto_hunk)
   vim.keymap.set("n", "<leader>gb", function()
     require("config.arc_blame").open(buf, root, relative)
   end, { buffer = buf, desc = "Arc Blame Line" })
